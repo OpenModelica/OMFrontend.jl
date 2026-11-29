@@ -78,6 +78,7 @@ end
   include("guiApiTests.jl")
   include("modifierMergeTests.jl")
   include("flatModelicaFunctionTests.jl")
+  include("iteratorScopeTests.jl")
   include("lapackEvalTests.jl")
   include("externalModelicaUtilTests.jl")
   include("cliTests.jl")
