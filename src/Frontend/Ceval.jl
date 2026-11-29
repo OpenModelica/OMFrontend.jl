@@ -494,6 +494,9 @@ function _subscriptByEnclosingElements(@nospecialize(exp::Expression), cref::Com
     ok || return EVAL_FAILED
     own = ownEval
   end
+  #= One element's value, as a read from the element context is: a binding evaluated with it is not kept in the
+     component the elements share (pum[1]'s `eff.per.V_max` was every pump's). =#
+  _elementContextUses()[] += 1
   return applySubscripts(list(own...), value)
 end
 
@@ -746,12 +749,40 @@ function subscriptEvaluatedBinding2(
     while !(listEmpty(parents) || refEqual(listHead(parents), cr_node))
       parents = listRest(parents)
     end
+    #= An enclosing array the cref names whole (`pum.per.pressure.V[3]` over pum[2]): the element whose binding is
+       being evaluated, if the context names one of that array (read inside pum[1]'s `eff(per(pressure = if
+       per.V_max > 0 then ...))`); else it keeps its dimensions, the cref's own subscripts apply past them (each
+       pump's V[3]), not to them ("{{0, 1, 2}, {0, 2, 4}}[3]"). =#
+    local whole::List{Subscript} = nil
+    local own_part::Bool = true
+    local in_context::Bool = !_isEmptyContext()
+    local from_context::Bool = false
     while !listEmpty(parents) && refEqual(listHead(parents), cr_node)
-      subs = listAppend(getSubscripts(cr), subs)
+      local part_subs::List{Subscript} = getSubscripts(cr)
+      subs = listAppend(part_subs, subs)
+      if !own_part && listEmpty(part_subs)
+        local part_dims::Int = dimensionCount(getType(cr_node))
+        in_context && part_dims > 0 && (part_subs = _contextSubscriptsOf(cr_node))
+        if listEmpty(part_subs)
+          for _ in 1:part_dims
+            part_subs = Cons{Subscript}(SUBSCRIPT_WHOLE(), part_subs)
+          end
+        else
+          from_context = true
+        end
+      end
+      whole = listAppend(part_subs, whole)
+      own_part = false
       parents = listRest(parents)
       cr = rest(cr)
       isEmpty(cr) && break
       cr_node = node(cr)
+    end
+    #= Only when they are the dimensions the binding is propagated through, and there is something to place. =#
+    if (from_context || !listEmpty(subscripts)) && listLength(whole) > listLength(subs) &&
+       listLength(whole) == propagatedDimCount(exp)
+      subs = whole
+      from_context && (_elementContextUses()[] += 1)
     end
     #= Parents the cref has no parts for (a binding read inside an element's binding): their
        subscripts from the element context. =#
@@ -847,6 +878,7 @@ function makeComponentBinding(
      air(datConPar = datConPar): `air.datConPar[1].layers` bound to the three constructions). The cref of one
      element (`dat[2]`): that element's record at every index, the caller applies the cref's subscripts. =#
   local per_element::Bool = false
+  local uses0::Int = _elementContextUses()[]
   if is_array
     local (base::ComponentRef, subs::List{Subscript}) = stripSubscripts(cref)
     if !(listLength(subs) == dimensionCount(ty) && all(isScalar, subs))
@@ -862,9 +894,18 @@ function makeComponentBinding(
     (is_array && !(exp isa EVAL_FAILURE)) && (exp = splitRecordArrayExp(exp))
   end
   exp isa EVAL_FAILURE && return EMPTY_BINDING
-  local exp_ty::ModelicaType = typeOf(exp)
-  local binding::Binding = CEVAL_BINDING(BINDING_EXP(exp, exp_ty, exp_ty, list(node), true))
-  hasSubscripts(cref) || updateComponent!(setBinding(binding, component), node)
+  local binding::Binding
+  local over::Expression = is_array ? exp : _recordOverEnclosing(exp, cref, ty)
+  if over isa BINDING_EXP
+    binding = CEVAL_BINDING(over)
+  else
+    local exp_ty::ModelicaType = typeOf(exp)
+    binding = CEVAL_BINDING(BINDING_EXP(exp, exp_ty, exp_ty, list(node), true))
+  end
+  #= Kept in the component for the next read, unless it is one element's: of a subscripted cref, or made from
+     fields read for the element whose binding is being evaluated (`per.pressure` in pum[1]'s `eff(per(pressure =
+     per.pressure))`: pum[1]'s curve was every pump's). =#
+  (hasSubscripts(cref) || _elementContextUses()[] != uses0) || updateComponent!(setBinding(binding, component), node)
   return binding
 end
 
@@ -1008,6 +1049,26 @@ function makeRecordBindingExp(
   end
   return makeRecord(scopePath(recordNode), recordType, args)
 end
+
+#= A record made from fields that are values over enclosing component arrays (`pum.per.pressure`, its V =
+   m * {0, 1, 2} with m over pum[2]): one record for each of their elements, marked as a binding propagated through
+   them (_overEnclosingElements); `record` when no field is such a value. One record of the fields' values over
+   every pump was each pump's curve: "got non-record binding {peak(...), peak(...)}" (Buildings' movers in arrays). =#
+function _recordOverEnclosing(@nospecialize(record::Expression), cref::ComponentRef,
+                              @nospecialize(recordType::ModelicaType))::Expression
+  record isa RECORD_EXPRESSION || return record
+  local propagated::Bool = false
+  for field in record.elements
+    propagated = field isa BINDING_EXP && propagatedDimCount(field) > 0
+    propagated && break
+  end
+  propagated || return record
+  local mapped::Expression = bindingExpMap(record, _sameExpression)
+  mapped isa BINDING_EXP || return record
+  return _overEnclosingElements(mapped.exp, cref, propagatedDimCount(mapped), recordType)
+end
+
+_sameExpression(@nospecialize(exp::Expression))::Expression = exp
 
 """
 `f` applied to each scalar cref of an expanded cref, the result an array of the same dimensions (omc

@@ -21,6 +21,10 @@ Patterns of other libraries (Buildings 13.0.0) that the frontend did not take, o
 - ConstrainingFinal: `redeclare replaceable X c constrainedby C(final k = ...)`: the constraining modifier comes
   with the redeclare and is not merged from the redeclaring element again (Inst.instComponentDef): "Trying to
   override final element k" by its own modifier (the reversible machines' safCtrPar, the ETS' conSup).
+- ElementRecords: a record of one element of an array of components, made from its fields (`per.pressure` of
+  `Mover pum[2](m = {1, 2})`, V = m * {0, 1, 2}), is that element's (Ceval._recordOverEnclosing, makeComponentBinding,
+  subscriptEvaluatedBinding2): one record of every pump's values, kept for all, gave "got non-record binding
+  {peak(...), peak(...)}" or the first pump's values for every pump (the movers' `eff(per(pressure = if ...))`).
 - RecordArray: the value of an array of records without a binding of its own is one record per element, of that
   element's fields (Ceval.makeComponentBinding); every element had the fields' whole arrays, "got non-record
   binding" for a record field and an array bound to a scalar field (the rooms' `air(datConPar = datConPar)`).
@@ -190,6 +194,48 @@ package LibraryPatterns
     end M;
   end ConstrainingFinal;
 
+  package ElementRecords
+    record Curve
+      parameter Real V[:];
+      parameter Real dp[size(V, 1)];
+    end Curve;
+
+    record Peak
+      Real V;
+      Real dp;
+    end Peak;
+
+    function getPeak
+      input Curve c;
+      output Peak p;
+    algorithm
+      p.V := c.V[2];
+      p.dp := c.dp[2];
+    end getPeak;
+
+    record Per
+      parameter Curve pressure(V = {0, 1}, dp = {1, 0});
+      final parameter Real V_max = pressure.V[size(pressure.V, 1)];
+      final parameter Peak peak = if V_max > 0 then getPeak(pressure) else Peak(V = V_max / 2, dp = 1);
+    end Per;
+
+    model Eff
+      parameter Per per;
+      final parameter Real V_max = per.V_max;
+    end Eff;
+
+    model Mover
+      parameter Real m = 1;
+      parameter Per per(pressure(V = m * {0, 1, 2}, dp = {2, 1, 0}));
+      Eff eff(per(final pressure = if per.V_max > 0 then per.pressure else per.pressure));
+      Real x = eff.per.peak.V * eff.V_max * time;
+    end Mover;
+
+    model M
+      Mover pum[2](m = {1, 2});
+    end M;
+  end ElementRecords;
+
   package RecordArray
     record Layer
       parameter Real d = 1;
@@ -237,6 +283,9 @@ end LibraryPatterns;
   @test occursin("'con[2].T[4]' = 'con[2].lay[2].T[1]'", nested)
   local constrained::String = flat("ConstrainingFinal.M")[1]
   @test occursin("par = 'LibraryPatterns.ConstrainingFinal.Special'(k, 3.0)", constrained)
+  local movers::String = flat("ElementRecords.M")[1]
+  @test occursin("'pum[2].eff.per'.peak = 'LibraryPatterns.ElementRecords.Peak'(2.0, 1.0)", movers) &&
+        occursin("'pum[2].eff.V_max' = 4.0", movers) && occursin("'pum[1].eff.V_max' = 2.0", movers)
   local records::String = flat("RecordArray.M")[1]
   @test occursin("'air.dat[2]' = 'LibraryPatterns.RecordArray.Construction'(20.0)", records) &&
         occursin("'air.dat[3]'.lay = 'LibraryPatterns.RecordArray.Layer'(3.0)", records)
