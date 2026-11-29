@@ -2767,9 +2767,23 @@ lay.stateAtSurface_b then 2 else 1`: each element its own): the if-expression st
 when typing), evaluated for each element (a ragged dimension, `flattenRaggedDimension`).
 """
 function selectedBranch(@nospecialize(condExp::Expression), origin::ORIGIN_Type, info::SourceInfo)::Union{Nothing, Bool}
-  local values::Expression = stripBindingInfo(evalExp(condExp, EVALTARGET_GENERIC(info)))
-  (values isa ARRAY_EXPRESSION && !arrayAllEqual(values)) && return nothing
-  return evaluateCondition(condExp, origin, info)
+  #= A condition that does not evaluate selects no branch either, the messages of the attempt dropped: a parameter
+     whose value is an external function's (a table lookup, a file's peak load: Buildings' ETS heat pump data,
+     `r_N(start = if abs(m_flow_nominal) > 1E-8 then ...)`, "Constant ets.datHeaPum.mEva_flow_nominal is used
+     without having been given a value"). Evaluated once (it was evaluated here and in evaluateCondition). =#
+  ErrorExt.setCheckpoint("NFTyping.selectedBranch")
+  local (ok::Bool, value::Expression) = evalExpChecked(condExp, EVALTARGET_GENERIC(info))
+  if !ok
+    ErrorExt.rollBack("NFTyping.selectedBranch")
+    return nothing
+  end
+  ErrorExt.delCheckpoint("NFTyping.selectedBranch")
+  value = stripBindingInfo(value)
+  if value isa ARRAY_EXPRESSION
+    arrayAllEqual(value) || return nothing
+    value = arrayFirstScalar(value)
+  end
+  return value isa BOOLEAN_EXPRESSION ? value.value : nothing
 end
 
 function evaluateCondition(
