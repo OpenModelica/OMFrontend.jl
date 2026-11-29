@@ -623,7 +623,11 @@ function _liftToCrefDims(@nospecialize(exp::Expression), @nospecialize(defaultEx
   while value isa BINDING_EXP
     value = value.exp
   end
-  contains(value, isBindingExp) && return exp
+  #= An `each` binding is one value for every element, whatever is inside it (a record with bound fields,
+     `conPar[2](each layers = extConMat)` read as `conPar.layers`): lifted as well. Left as it was, the binding
+     `conExt[2](layers = conPar.layers)` held one record under a type of two, and an element's subscript was
+     applied to it ("too few dimensions"). =#
+  (exp isa BINDING_EXP && exp.isEach) || !contains(value, isBindingExp) || return exp
   local cref_ty = typeOf(defaultExp)
   local diff = dimensionCount(cref_ty) - dimensionCount(typeOf(value))
   diff == 0 && return value
