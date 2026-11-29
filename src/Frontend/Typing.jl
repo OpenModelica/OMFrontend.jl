@@ -536,7 +536,7 @@ function typeComponentNode(inComponent::InstNode, origin::ORIGIN_Type)::Tuple{In
       end
     end
     if doChildren
-      typeComponentChildren!(node, origin)
+      _removedByCondition!(node, c, origin) || typeComponentChildren!(node, origin)
     end
   else
     (node, ty) = typeComponentNode2(inComponent, node, c, origin)
@@ -582,38 +582,50 @@ function _componentTypeOnly(inComponent::InstNode, origin::ORIGIN_Type)::Modelic
 end
 
 """
-Whether the connector `exp` names, or a component it is in, has a condition that is false (for every element of an
-array of components). A condition that does not evaluate removes nothing.
+Whether the condition of the component of `node` (just typed, from the untyped `c`) removes it: false, for every element
+of an array of components. The typed component then holds the evaluated condition, so it is deleted for the passes after
+this one (`isDeleted`), and its children are not typed (omc typeComponent: the condition evaluated, `is_deleted`). Inside
+a component that is not there, bindings fit no size: Buildings' rooms have `bouConExt(nCon = nConExt, conPar = datConExt)
+if haveConExt` with `datConExt[max(1, nConExt)]`, without exterior constructions `conPar[0]` bound to one record ("Type
+mismatch in binding conPar = ..., expected array dimensions [0], got [1]"). A condition that does not evaluate here
+removes nothing: the flattening decides (`isDeletedComponent`).
 """
-function _connectorRemoved(@nospecialize(exp::Expression), origin::ORIGIN_Type)::Bool
+function _removedByCondition!(node::InstNode, c::Component, origin::ORIGIN_Type)::Bool
+  isBound(c.condition) || return false
+  local condition::Binding
+  local value::Expression
+  ErrorExt.setCheckpoint("NFTyping._removedByCondition!")
+  try
+    condition = typeComponentCondition(c.condition, origin)
+    value = stripBindingInfo(evalExpChecked(getTypedExp(condition))[2])
+  catch err
+    ErrorExt.rollBack("NFTyping._removedByCondition!")
+    (err isa MetaModelica.MetaModelicaException || err isa MetaModelica.ImmutableListException) || rethrow()
+    return false
+  end
+  ErrorExt.rollBack("NFTyping._removedByCondition!")
+  arrayAllEqual(value) && (value = arrayFirstScalar(value))
+  (value isa BOOLEAN_EXPRESSION && !value.value) || return false
+  local evaluated::Binding = setTypedExp(value, condition)
+  local install = () -> begin
+    local typed::Component = component(node)
+    @assign typed.condition = evaluated
+    updateComponent!(typed, node)
+  end
+  _parallelTypingActive() ? _withClaim(install, _refId(node)) : install()
+  return true
+end
+
+"""Whether `exp` names a component its condition removes (`isDeleted`), or one inside such a component."""
+function _connectorRemoved(@nospecialize(exp::Expression))::Bool
   exp isa CREF_EXPRESSION || return false
   local cref::ComponentRef = exp.cref
   while isvariant(cref, COMPONENT_REF_CREF)
     local n::InstNode = node(cref)
-    if isComponent(n)
-      local c::Component = component(n)
-      isvariant(c, DELETED_COMPONENT) && return true
-      ((isvariant(c, TYPED_COMPONENT) || isvariant(c, UNTYPED_COMPONENT)) && _conditionFalse(c.condition, origin)) && return true
-    end
+    (isComponent(n) && isDeleted(component(n))) && return true
     cref = cref.restCref
   end
   return false
-end
-
-function _conditionFalse(condition::Binding, origin::ORIGIN_Type)::Bool
-  isBound(condition) || return false
-  local value::Expression
-  ErrorExt.setCheckpoint("NFTyping._conditionFalse")
-  try
-    value = stripBindingInfo(evalExpChecked(getTypedExp(typeComponentCondition(condition, origin)))[2])
-  catch err
-    ErrorExt.rollBack("NFTyping._conditionFalse")
-    (err isa MetaModelica.MetaModelicaException || err isa MetaModelica.ImmutableListException) || rethrow()
-    return false
-  end
-  ErrorExt.rollBack("NFTyping._conditionFalse")
-  arrayAllEqual(value) && (value = arrayFirstScalar(value))
-  return value isa BOOLEAN_EXPRESSION && !value.value
 end
 
 function typeComponentChildren!(node::InstNode, origin::ORIGIN_Type)::Nothing
@@ -646,8 +658,8 @@ function typeComponentNode2(
       #=  An untyped component, type it. =#
       UNTYPED_COMPONENT(__) => begin
         ty = typeComponentPayload!(inComponent, node, c, origin)
-        #=  Type the component's children. =#
-        typeComponentChildren!(node, origin)
+        #=  Type the component's children, unless its condition removes it. =#
+        _removedByCondition!(node, c, origin) || typeComponentChildren!(node, origin)
         ty
       end
       #=  A component that has already been typed, skip it. =#
@@ -3144,6 +3156,8 @@ function typeComponentSections(c::InstNode, origin::ORIGIN_Type)::InstNode
   comp = component(node)
   #= An outer left uninstantiated, its inner encloses it (instComponent): no sections of its own. =#
   isDefinition(comp) && isvariant(c, INNER_OUTER_NODE) && return c
+  #= Removed by its condition (`_removedByCondition!`): its children are not typed, no sections. =#
+  isDeleted(comp) && return c
   @match comp begin
     TYPED_COMPONENT(__) => begin
       local classInst = typeClassSections(comp.classInst, origin)
@@ -3348,7 +3362,7 @@ end
     #= Not an error where a connector is removed by a condition (omc typeConnect: a deleted connector is not matched):
        the connection goes with it. Buildings' rooms: `connect(irRadExc.conSurBou, surf_surBou)`, `surf_surBou[nSurBou]
        if haveSurBou` against `conSurBou[max(1, nSurBou)]`. =#
-    if isIncompatibleMatch(mk) && !(_connectorRemoved(lhs, origin) || _connectorRemoved(rhs, origin))
+    if isIncompatibleMatch(mk) && !(_connectorRemoved(lhs) || _connectorRemoved(rhs))
       Error.addSourceMessage(
         Error.INVALID_CONNECTOR_VARIABLE,
         list(

@@ -192,6 +192,8 @@ function typeComponentBindingRef2_typed(
   tyRef::Ref{ModelicaType},
   varRef::Ref{VariabilityType}
   )::InstNode
+  #= Removed by its condition when it was typed (`_removedByCondition!`): not typed further (omc typeComponentBinding). =#
+  isDeleted(c) && return node
   if isvariant(c.binding, UNTYPED_BINDING)
     #= The payload runs under the node's claim; children are typed after the
        claim is released so subtree fan-out never holds a lock across @sync. =#
@@ -216,7 +218,7 @@ function typeComponentBindingRef2_typed(
   checkBindingEach(c.binding)
   local changed::Bool = false
   if isTyped(c.binding)
-    cBinding = _matchBindingInConditional(c.binding, c.binding, c, name(inComponent), node)
+    cBinding = matchBinding(c.binding, c.ty, name(inComponent), node)
     @assign c.binding = cBinding
     changed = true
   end
@@ -283,7 +285,7 @@ function typeBindingPayload!(
   checkBindingEach(c.binding)
   local originFlag = setFlag(origin, ORIGIN_BINDING)
   local typedBinding::Binding = typeBinding(binding, originFlag, tyRef, varRef)
-  typedBinding = _matchBindingInConditional(typedBinding, binding, c, nameStr, node)
+  typedBinding = matchBinding(typedBinding, c.ty, nameStr, node)
   typedBinding = handleBindingError(typedBinding, binding, c)
   comp_var = checkComponentBindingVariability(nameStr, c, typedBinding, origin)
   attrs = c.attributes
@@ -309,51 +311,6 @@ function typeComponentBindingRef2_typeAttr(
   local mod = typeTypeAttribute(c.modifier, c.ty, parent(inComponent), origin)
   @assign c.modifier = mod
   return updateComponent!(c, node)
-end
-
-"""
-`matchBinding` of a component's binding. Inside a conditional component (the component of `node` is not conditional
-itself: `handleBindingError`) a binding that does not match the component's type is an `INVALID_BINDING` with its
-messages: an error if the component is flattened, none if the condition removes it. Buildings' rooms have
-`bouConExt(nCon = nConExt, conPar = datConExt) if haveConExt` with `datConExt[max(1, nConExt)]`: without exterior
-constructions `conPar[0]` is bound to one record ("Type mismatch in binding conPar = ..., expected array dimensions
-[0], got [1]"), in a component that is not there. omc does not type the children of such a component.
-"""
-function _matchBindingInConditional(typed::Binding, untyped::Binding, c::Component, name::String, node::InstNode)::Binding
-  #= The enclosing components are looked at only where the match fails: nothing on the way of a binding that fits. =#
-  ErrorExt.setCheckpoint("NFTyping._matchBindingInConditional")
-  local matched::Binding
-  try
-    matched = matchBinding(typed, c.ty, name, node)
-  catch err
-    if (err isa MetaModelica.MetaModelicaException || err isa MetaModelica.ImmutableListException) &&
-       !isBound(c.condition) && _insideConditional(node)
-      local messages = ErrorExt.getCheckpointMessages()
-      ErrorExt.delCheckpoint("NFTyping._matchBindingInConditional")
-      return INVALID_BINDING(untyped, messages)
-    end
-    ErrorExt.delCheckpoint("NFTyping._matchBindingInConditional")
-    rethrow()
-  end
-  ErrorExt.delCheckpoint("NFTyping._matchBindingInConditional")
-  return matched
-end
-
-"""Whether a component enclosing `node` has a condition."""
-function _insideConditional(node::InstNode)::Bool
-  #= Up through the classes of the enclosing components (a component's parent is its class instance, or the instance
-     that extends the class it is declared in: `derivedParent`). =#
-  local p::InstNode = derivedParent(node)
-  for _ in 1:256
-    if isvariant(p, COMPONENT_NODE)
-      local pc::Component = component(p)
-      ((isvariant(pc, TYPED_COMPONENT) || isvariant(pc, UNTYPED_COMPONENT)) && isBound(pc.condition)) && return true
-    elseif !isvariant(p, CLASS_NODE)
-      return false
-    end
-    p = derivedParent(p)
-  end
-  return false
 end
 
 """
@@ -465,6 +422,8 @@ function typeComponentBinding2_typed(
   origin::ORIGIN_Type,
   typeChildren::Bool,
   )::InstNode
+  #= Removed by its condition when it was typed (`_removedByCondition!`): not typed further (omc typeComponentBinding). =#
+  isDeleted(c) && return node
   local binding::Binding
   local nameStr::String
   local comp_var::VariabilityType
@@ -475,7 +434,7 @@ function typeComponentBinding2_typed(
     local originFlag = setFlag(origin, ORIGIN_BINDING)
     local typedBinding::Binding = typeBinding(binding, originFlag)
     #if !(Config.getGraphicsExpMode() && stringEq(nameStr, "graphics")) TODO
-    typedBinding = _matchBindingInConditional(typedBinding, binding, c, nameStr, node)
+    typedBinding = matchBinding(typedBinding, c.ty, nameStr, node)
     typedBinding = handleBindingError(typedBinding, binding, c)
     #end
     comp_var = checkComponentBindingVariability(nameStr, c, typedBinding, origin)
@@ -506,7 +465,7 @@ function typeComponentBinding2_typed(
   #=  Second case: A component without a binding, or with a binding that's already been typed. =#
   checkBindingEach(c.binding)
   if isTyped(c.binding) #TODO. The two assigns here can be unified.
-    cBinding = _matchBindingInConditional(c.binding, c.binding, c, name(inComponent), node)
+    cBinding = matchBinding(c.binding, c.ty, name(inComponent), node)
     @assign c.binding = cBinding
   end
 

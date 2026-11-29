@@ -877,9 +877,6 @@ function recordFieldFromParent(cref::ComponentRef, @nospecialize(target::EvalTar
   (isvariant(parent_cr, COMPONENT_REF_CREF) && isvariant(node(parent_cr), COMPONENT_NODE)) || return (EVAL_FAILED, false)
   local parent::InstNode = typeComponentBinding(node(parent_cr), ORIGIN_CLASS, #= typeChildren =# false)
   local binding::Binding = getBinding(component(parent))
-  #= A binding that does not fit the parent's type, inside a conditional component (`_matchBindingInConditional`): its
-     value all the same, as omc, which types the binding here and does not match it. =#
-  isvariant(binding, INVALID_BINDING) && (binding = typeBinding(binding.binding, setFlag(ORIGIN_CLASS, ORIGIN_BINDING)))
   local subs::List{Subscript} = getSubscripts(parent_cr)
   local exp::Expression
   if hasExp(binding)

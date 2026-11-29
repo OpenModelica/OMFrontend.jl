@@ -199,8 +199,10 @@ function isDeleted(component::Component)
    isDeleted = begin
     local condition::Binding
     @match component begin
+      #= A condition typed to false: as it is written, or as it evaluated when the component was typed
+         (`_removedByCondition!`). One not typed yet says nothing (omc Component.isDeleted). =#
       TYPED_COMPONENT(condition = condition) => begin
-        isBound(condition) &&
+        isvariant(condition, TYPED_BINDING) &&
         isFalse(getTypedExp(condition))
       end
 
