@@ -1503,7 +1503,8 @@ function instComponent(node::InstNode,
                        instLevel::Int,
                        attributeRef::Ref{Attributes},
                        originalAttr = NONE();
-                       propagatedParents::List{InstNode} = Nil{InstNode}())::InstNode
+                       propagatedParents::List{InstNode} = Nil{InstNode}(),
+                       constrainingIncluded::Bool = false)::InstNode
   local comp::Component
   local def::SCode.COMPONENT
   local comp_node::InstNode
@@ -1539,14 +1540,17 @@ function instComponent(node::InstNode,
                               constrainingMod = cc_mod) = outer_mod
     instComponentDef(def::SCode.COMPONENT, MODIFIER_NOMOD(), inner_mod,
                      DEFAULT_ATTR, useBinding, comp_node, parentNode,
-                     instLevel, attributeRef, originalAttr, #=isRedeclared =# true)::InstNode
-    cc_mod = merge(elementConstrainingMod(def, parentNode, cc_mod), innerMod)
+                     instLevel, attributeRef, originalAttr, #=isRedeclared =# true;
+                     constrainingIncluded = constrainingIncluded)::InstNode
+    cc_mod = merge(constrainingIncluded ? cc_mod : elementConstrainingMod(def, parentNode, cc_mod), innerMod)
     outer_mod = merge(getModifier(rdcl_node), outer_mod)
     rdcl_node = setModifier(outer_mod, rdcl_node)
+    #= cc_mod has the redeclaring element's constraining modifier (MODIFIER_REDECLARE.constrainingMod). =#
     comp_node = redeclareComponent(rdcl_node, node, MODIFIER_NOMOD(), cc_mod, attributes, node, useBinding, instLevel,
                                    attributeRef;
                                    propagatedParents = rdcl_parents,
-                                   originalReplaceable = SCodeUtil.isElementReplaceable(def))
+                                   originalReplaceable = SCodeUtil.isElementReplaceable(def),
+                                   constrainingIncluded = true)
   else
     comp_node = instComponentDef(def::SCode.COMPONENT,
                      outer_mod,
@@ -1558,7 +1562,8 @@ function instComponent(node::InstNode,
                      instLevel,
                      attributeRef,
                      originalAttr;
-                     propagatedParents = propagatedParents)::InstNode
+                     propagatedParents = propagatedParents,
+                     constrainingIncluded = constrainingIncluded)::InstNode
   end
   return isvariant(node, INNER_OUTER_NODE) ? INNER_OUTER_NODE(node.innerNode, comp_node) : comp_node
 end
@@ -1578,7 +1583,8 @@ function instComponentDef(component::SCode.COMPONENT,
                           attributeRef::Ref{Attributes},
                           originalAttr = NONE(),
                           isRedeclared::Bool = false;
-                          propagatedParents::List{InstNode} = Nil{InstNode}())::InstNode
+                          propagatedParents::List{InstNode} = Nil{InstNode}(),
+                          constrainingIncluded::Bool = false)::InstNode
   local decl_mod::Modifier
   local mod::Modifier
   local cc_mod::Modifier
@@ -1593,7 +1599,10 @@ function instComponentDef(component::SCode.COMPONENT,
   for p in listReverse(propagatedParents)
     decl_mod = addParent(p, decl_mod)
   end
-  cc_mod = instConstrainingMod(component, parentNode)
+  #= A redeclaring component's constraining modifier comes with the redeclare (innerMod), not from its element
+     again (omc instElementModifier): merged twice, `redeclare replaceable X c constrainedby C(final k = k)` was
+     "Trying to override final element k" by its own modifier. =#
+  cc_mod = constrainingIncluded ? MODIFIER_NOMOD() : instConstrainingMod(component, parentNode)
   mod = merge(decl_mod, cc_mod)
   mod = merge(mod, innerMod)
   mod = merge(outerMod, mod)
@@ -1705,7 +1714,8 @@ longer has the definition once instantiated, so the callers read it from the SCo
 function redeclareComponent(redeclareNode::InstNode, originalNode::InstNode, outerMod::Modifier,
                             constrainingMod::Modifier, outerAttr::Attributes, redeclaredNode::InstNode,
                             useBinding::Bool, instLevel::Int, attributeRef::Ref{Attributes};
-                            propagatedParents::List{InstNode} = Nil{InstNode}(), originalReplaceable::Bool)
+                            propagatedParents::List{InstNode} = Nil{InstNode}(), originalReplaceable::Bool,
+                            constrainingIncluded::Bool = false)
   local orig_comp::Component
   local rdcl_comp::Component
   local new_comp::Component
@@ -1733,7 +1743,7 @@ function redeclareComponent(redeclareNode::InstNode, originalNode::InstNode, out
      2 rows from the default table, the binding's has 29) =#
   rdcl_node = instComponent(rdcl_node, outerAttr, constrainingMod, useBinding, instLevel, attributeRef,
                             SOME(getAttributes(orig_comp));
-                            propagatedParents = propagatedParents)
+                            propagatedParents = propagatedParents, constrainingIncluded = constrainingIncluded)
   rdcl_comp = component(rdcl_node)
   new_comp = begin
     @match (orig_comp, rdcl_comp) begin

@@ -18,6 +18,9 @@ Patterns of other libraries (Buildings 13.0.0) that the frontend did not take, o
   (Ceval._enclosingDimensionsKept, _overEnclosingElements, _mapOverIterations, evalRange): every construction had
   the first one's sizes, "Subscript '3' for dimension 1 (size = 2) of T is out of bounds", or "evalRangeExp got
   invalid arguments (1, {1, 2})" (HeatTransfer.Conduction.MultiLayer in the rooms' arrays of constructions).
+- ConstrainingFinal: `redeclare replaceable X c constrainedby C(final k = ...)`: the constraining modifier comes
+  with the redeclare and is not merged from the redeclaring element again (Inst.instComponentDef): "Trying to
+  override final element k" by its own modifier (the reversible machines' safCtrPar, the ETS' conSup).
 - RecordArray: the value of an array of records without a binding of its own is one record per element, of that
   element's fields (Ceval.makeComponentBinding); every element had the fields' whole arrays, "got non-record
   binding" for a record field and an array bound to a scalar field (the rooms' `air(datConPar = datConPar)`).
@@ -166,6 +169,27 @@ package LibraryPatterns
     end M;
   end NestedSizes;
 
+  package ConstrainingFinal
+    record Generic
+      parameter Real a = 1;
+      parameter Real b = 2;
+    end Generic;
+
+    record Special
+      extends Generic(b = 3);
+    end Special;
+
+    model Base
+      replaceable parameter Generic par constrainedby Generic;
+      Real x = par.a * par.b * time;
+    end Base;
+
+    model M
+      parameter Real k = 7;
+      extends Base(redeclare replaceable Special par constrainedby Generic(final a = k));
+    end M;
+  end ConstrainingFinal;
+
   package RecordArray
     record Layer
       parameter Real d = 1;
@@ -211,6 +235,8 @@ end LibraryPatterns;
         !occursin("'con[1].lay[2]", nested) && !occursin("'con[1].T[3]'", nested)
   #= The subscript `sum(layers.nSta[k] for k in 1:i - 1) + j` evaluated (SimplifyExp.simplifyReduction). =#
   @test occursin("'con[2].T[4]' = 'con[2].lay[2].T[1]'", nested)
+  local constrained::String = flat("ConstrainingFinal.M")[1]
+  @test occursin("par = 'LibraryPatterns.ConstrainingFinal.Special'(k, 3.0)", constrained)
   local records::String = flat("RecordArray.M")[1]
   @test occursin("'air.dat[2]' = 'LibraryPatterns.RecordArray.Construction'(20.0)", records) &&
         occursin("'air.dat[3]'.lay = 'LibraryPatterns.RecordArray.Layer'(3.0)", records)
