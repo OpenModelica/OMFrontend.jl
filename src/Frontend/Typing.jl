@@ -1700,7 +1700,7 @@ function typeExpDim(
      e = getBindingExp(exp)
      (dim, error) = begin
       @match e begin
-        ARRAY_EXPRESSION(ty = TYPE_UNKNOWN(__)) => typeArrayDim(e, dimIndex)
+        ARRAY_EXPRESSION(ty = TYPE_UNKNOWN(__)) => typeArrayDim(e, dimIndex, origin, info)
 
         CREF_EXPRESSION(__) => typeCrefDim(e.cref, dimIndex, origin, info)
 
@@ -1728,6 +1728,8 @@ end
 function typeArrayDim(
   @nospecialize(arrayExp::Expression),
   dimIndex::Int,
+  origin::ORIGIN_Type,
+  info::SourceInfo,
 )::Tuple{Dimension, TypingError}
   local error::TypingError
   local dim::Dimension
@@ -1738,7 +1740,7 @@ function typeArrayDim(
      error =
       OUT_OF_BOUNDS(dimensionCount(arrayExp))
   else
-     (dim, error) = typeArrayDim2(arrayExp, dimIndex)
+     (dim, error) = typeArrayDim2(arrayExp, dimIndex, origin, info)
   end
   return (dim, error)
 end
@@ -1746,6 +1748,8 @@ end
 function typeArrayDim2(
   @nospecialize(arrayExp::Expression),
   dimIndex::Int,
+  origin::ORIGIN_Type,
+  info::SourceInfo,
   dimCount::Int = 0,
 )::Tuple{Dimension, TypingError}
   local error::TypingError
@@ -1755,11 +1759,20 @@ function typeArrayDim2(
     @match (arrayExp, dimIndex) begin
       (ARRAY_EXPRESSION(__), 1) => (fromExpList(arrayExp.elements), NO_ERROR())
 
-      (ARRAY_EXPRESSION(__), _) => typeArrayDim2(arrayExp.elements[1], dimIndex - 1, dimCount + 1)
+      #= Modelica arrays are non-ragged and only the last dimension of an array
+         expression can be empty, so just traverse into the first element. =#
+      (ARRAY_EXPRESSION(__), _) where {!isempty(arrayExp.elements)} =>
+        typeArrayDim2(arrayExp.elements[1], dimIndex - 1, origin, info, dimCount + 1)
+
+      #= An element that is no array literal (`bui[2](Q = {Q1, Q2})` with `Real Q[:, :]`: Q's first dimension is
+         Q1's): its own dimension. omc has the modifier subscripted by the element (a split index) and types that;
+         here the array is asked: "Dimension 1 of Q could not be deduced from the component's binding equation". =#
+      (_, _) where {dimCount > 0 && !(arrayExp isa ARRAY_EXPRESSION)} => begin
+        local (element_dim::Dimension, _, element_error::TypingError) = typeExpDim(arrayExp, dimIndex, origin, info)
+        (element_dim, element_error)
+      end
 
       _ => begin
-        #= Modelica arrays are non-ragged and only the last dimension of an array
-           expression can be empty, so just traverse into the first element. =#
          dim = DIMENSION_UNKNOWN()
          error = OUT_OF_BOUNDS(dimCount)
         (dim, error)

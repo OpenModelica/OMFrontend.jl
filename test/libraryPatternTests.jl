@@ -25,6 +25,9 @@ Patterns of other libraries (Buildings 13.0.0) that the frontend did not take, o
   `Mover pum[2](m = {1, 2})`, V = m * {0, 1, 2}), is that element's (Ceval._recordOverEnclosing, makeComponentBinding,
   subscriptEvaluatedBinding2): one record of every pump's values, kept for all, gave "got non-record binding
   {peak(...), peak(...)}" or the first pump's values for every pump (the movers' `eff(per(pressure = if ...))`).
+- DeducedSize: `B bui[2](Q = {Q1, Q2})` with `Real Q[:, :]`: Q's sizes are those of the array's elements
+  (Typing.typeArrayDim2): "Dimension 1 of Q could not be deduced from the component's binding equation" (the
+  steam loads' `QHeaLoa`).
 - RecordArray: the value of an array of records without a binding of its own is one record per element, of that
   element's fields (Ceval.makeComponentBinding); every element had the fields' whole arrays, "got non-record
   binding" for a record field and an array bound to a scalar field (the rooms' `air(datConPar = datConPar)`).
@@ -236,6 +239,19 @@ package LibraryPatterns
     end M;
   end ElementRecords;
 
+  package DeducedSize
+    model B
+      parameter Real Q[:, :] = fill(0.0, 0, 2);
+      Real x = sum(Q) * time;
+    end B;
+
+    model M
+      parameter Real Q1[:, :] = [0, 1; 2, 3; 4, 5];
+      parameter Real Q2[:, :] = [0, 2; 2, 4; 4, 6];
+      B bui[2](Q = {Q1, Q2});
+    end M;
+  end DeducedSize;
+
   package RecordArray
     record Layer
       parameter Real d = 1;
@@ -286,6 +302,7 @@ end LibraryPatterns;
   local movers::String = flat("ElementRecords.M")[1]
   @test occursin("'pum[2].eff.per'.peak = 'LibraryPatterns.ElementRecords.Peak'(2.0, 1.0)", movers) &&
         occursin("'pum[2].eff.V_max' = 4.0", movers) && occursin("'pum[1].eff.V_max' = 2.0", movers)
+  @test occursin("'bui[2].Q[3,2]'", flat("DeducedSize.M")[1])
   local records::String = flat("RecordArray.M")[1]
   @test occursin("'air.dat[2]' = 'LibraryPatterns.RecordArray.Construction'(20.0)", records) &&
         occursin("'air.dat[3]'.lay = 'LibraryPatterns.RecordArray.Layer'(3.0)", records)
