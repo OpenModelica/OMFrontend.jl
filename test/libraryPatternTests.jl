@@ -28,6 +28,11 @@ Patterns of other libraries (Buildings 13.0.0) that the frontend did not take, o
 - DeducedSize: `B bui[2](Q = {Q1, Q2})` with `Real Q[:, :]`: Q's sizes are those of the array's elements
   (Typing.typeArrayDim2): "Dimension 1 of Q could not be deduced from the component's binding equation" (the
   steam loads' `QHeaLoa`).
+- BusArrays: a connect of arrays to an element not declared in its expandable connector, `connect(src.y, bus.a)`
+  with src[2] and bus[2]: kept whole until the connector is augmented (Connections.collect, omc makeConnections),
+  then each bus its own scalar `a` (ExpandableConnectors.makeVirtualConnector, updateUndeclaredConnection); the
+  elements reach a bus connected to one of them (`connect(bus[1], b1)`). A MatchFailure before (the Templates'
+  `busTer[nVAV]`).
 - RecordArray: the value of an array of records without a binding of its own is one record per element, of that
   element's fields (Ceval.makeComponentBinding); every element had the fields' whole arrays, "got non-record
   binding" for a record field and an array bound to a scalar field (the rooms' `air(datConPar = datConPar)`).
@@ -252,6 +257,33 @@ package LibraryPatterns
     end M;
   end DeducedSize;
 
+  package BusArrays
+    connector RealOutput = output Real;
+    connector RealInput = input Real;
+
+    expandable connector Bus
+    end Bus;
+
+    block Src
+      RealOutput y = time;
+    end Src;
+
+    block Sink
+      RealInput u;
+    end Sink;
+
+    model M
+      Bus bus[2];
+      Bus b1;
+      Src src[2];
+      Sink snk;
+    equation
+      connect(src.y, bus.a);
+      connect(bus[1], b1);
+      connect(b1.a, snk.u);
+    end M;
+  end BusArrays;
+
   package RecordArray
     record Layer
       parameter Real d = 1;
@@ -303,6 +335,9 @@ end LibraryPatterns;
   @test occursin("'pum[2].eff.per'.peak = 'LibraryPatterns.ElementRecords.Peak'(2.0, 1.0)", movers) &&
         occursin("'pum[2].eff.V_max' = 4.0", movers) && occursin("'pum[1].eff.V_max' = 2.0", movers)
   @test occursin("'bui[2].Q[3,2]'", flat("DeducedSize.M")[1])
+  local buses::String = flat("BusArrays.M")[1]
+  @test occursin("'src[2].y' = 'bus[2].a'", buses) && occursin("'bus[1].a' = 'b1.a'", buses) &&
+        occursin("'bus[1].a' = 'snk.u'", buses)
   local records::String = flat("RecordArray.M")[1]
   @test occursin("'air.dat[2]' = 'LibraryPatterns.RecordArray.Construction'(20.0)", records) &&
         occursin("'air.dat[3]'.lay = 'LibraryPatterns.RecordArray.Layer'(3.0)", records)
