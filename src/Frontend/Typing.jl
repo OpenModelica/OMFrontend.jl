@@ -2643,9 +2643,15 @@ end
     )
     fail()
   end
+  #= In a function only a constant condition selects a branch here. A structural parameter there can be one the
+     function's inputs give (a protected `parameter Integer n = size(r.v, 1)` used as a subscript marks `n`, and with
+     it the input's field `r.v`, structural): it has no value before the call. `if max(r.v) < 1e-6 then ... else ...`
+     was "Constant r.v is used without having been given a value" (Buildings 13.0.0, Fluid.Movers getPeak: 128 of
+     its examples). Branches that do not match still select by the condition below. =#
+  local selects::Bool = flagSet(origin, ORIGIN_FUNCTION) ? cond_var == Variability.CONSTANT :
+                        cond_var <= Variability.STRUCTURAL_PARAMETER
   local selected::Union{Nothing, Bool} =
-    cond_var <= Variability.STRUCTURAL_PARAMETER && !contains(cond, isNonConstantIfCondition) ?
-    selectedBranch(cond, origin, info) : nothing
+    selects && !contains(cond, isNonConstantIfCondition) ? selectedBranch(cond, origin, info) : nothing
   if selected !== nothing
     (ifExp, ty, var) = typeExp(selected ? tb : fb, next_origin, info)
   else
