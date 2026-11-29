@@ -2785,7 +2785,10 @@ function selectedBranch(@nospecialize(condExp::Expression), origin::ORIGIN_Type,
      `r_N(start = if abs(m_flow_nominal) > 1E-8 then ...)`, "Constant ets.datHeaPum.mEva_flow_nominal is used
      without having been given a value"). Evaluated once (it was evaluated here and in evaluateCondition). =#
   ErrorExt.setCheckpoint("NFTyping.selectedBranch")
-  local (ok::Bool, value::Expression) = evalExpChecked(condExp, EVALTARGET_GENERIC(info))
+  #= In a dimension the condition is evaluated as for one (see Ceval.evalComponentBinding2). =#
+  local target::EvalTarget = flagSet(origin, ORIGIN_DIMENSION) ?
+    EVALTARGET_DIMENSION(EMPTY_NODE(), 0, condExp, info) : EVALTARGET_GENERIC(info)
+  local (ok::Bool, value::Expression) = evalExpChecked(condExp, target)
   if !ok
     ErrorExt.rollBack("NFTyping.selectedBranch")
     return nothing

@@ -534,6 +534,11 @@ function evalComponentBinding2(
 )::Expression #= The expression returned if the binding couldn't be evaluated =#
   local exp::Expression
   local exp_origin::ORIGIN_Type = isFunction(explicitParent(node)) ? ORIGIN_FUNCTION : ORIGIN_CLASS
+  #= Evaluated for a dimension: the binding is typed in that context too (omc: nodeContext(node, target.context)),
+     so a cref's prefix in it is typed without its children (typeCref2). With them, `datPum(typ = pum1.typ)` read
+     for a dimension of datPum typed pum1's `dat = datPum`, which needs that dimension: "could not be evaluated
+     due to a cyclic dependency" (Buildings' Templates.Components.Validation.Pumps). =#
+  target isa EVALTARGET_DIMENSION && (exp_origin = setFlag(exp_origin, ORIGIN_DIMENSION))
   node = typeComponentBinding(node, exp_origin, false)
   local comp::Component = component(node)
   local binding::Binding = getBinding(comp)
