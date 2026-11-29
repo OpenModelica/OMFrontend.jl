@@ -5068,6 +5068,10 @@ end
 
       FLAT_BINDING(__) => binding.variability
 
+      #= A binding that did not fit its component's type (its error shows if the component is flattened): the
+         variability of what it holds when that is typed, else none that would be an error of its own. =#
+      INVALID_BINDING(__) => isvariant(binding.binding, TYPED_BINDING) ? binding.binding.variability : Variability.CONSTANT
+
       _ => begin
         Error.assertion(false, getInstanceName() + " got unknown binding", sourceInfo())
         fail()

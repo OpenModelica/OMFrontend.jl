@@ -169,7 +169,10 @@ function collect(flatModel::FLAT_MODEL)::Tuple{FLAT_MODEL, CONNECTIONS}
       end
     end
   end
-  if !listEmpty(conns.connections)
+  #= Also where every connect names a deleted component (no connection left): they go all the same. Left in, the only
+     connect of a model, `connect(sub.c, c)` with `sub` removed by its condition, was "'sub.c' refers to a component
+     with a false condition" (checkDeletedVarRefs). =#
+  if !listEmpty(conns.connections) || length(eql) != length(flatModel.equations)
     @assign flatModel.equations = eql
   end
   return (flatModel, conns)

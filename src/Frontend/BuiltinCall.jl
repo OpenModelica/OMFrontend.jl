@@ -583,8 +583,19 @@ function typeFillCall2(fnRef::ComponentRef,
              ")"), info)
     end
     if argVar <= Variability.STRUCTURAL_PARAMETER && !flagSet(origin, ORIGIN_FUNCTION) && !containsIterator(arg, origin)
-      arg = evalExp(arg)
-      argTy = typeOf(arg)
+      #= In an array of components a size evaluates to its values over the elements. All equal: that size. Ragged
+         (Buildings' conduction layers, `zeros(nSta)` with `nSta` of each layer its own): the expression, a size per
+         element when flattening, as a ragged dimension (`typeDimensionUntyped`, `flattenRaggedDimension`). =#
+      local value::Expression = evalExp(arg)
+      if !(value isa ARRAY_EXPRESSION)
+        arg = value
+        argTy = typeOf(arg)
+      elseif arrayAllEqual(value)
+        arg = arrayFirstScalar(value)
+        argTy = typeOf(arg)
+      else
+        evaluated = false
+      end
     else
       evaluated = false
     end

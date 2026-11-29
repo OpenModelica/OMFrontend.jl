@@ -1,0 +1,144 @@
+#=
+Patterns of other libraries (Buildings 13.0.0) that the frontend did not take, one small model each.
+
+- IteratorScope: an iterator belongs to its own loop (InstNode.addIterator). Inside a for-loop the iterators of the
+  loops and array constructors in its body were added to the enclosing loop's scope: a variable `i` assigned after
+  an inner `for i` was "Assignment to iterator 'i'" (glassAbsInteriorIrradiationExteriorShading).
+- FunctionParameter: a function's protected parameter bound to its inputs has no value before the call
+  (Typing.typeIfExpression): an if-expression over it was evaluated to select its branch, "Constant r.v is used
+  without having been given a value" (Fluid.Movers getPeak).
+- RaggedLayers: a size that differs between the elements of an array of components, in `zeros(nSta)` and in an
+  array constructor's range `1:nSta` (BuiltinCall.typeFillCall2, Ceval._valueDimensionCount): each element its own
+  (HeatTransfer.Conduction.SingleLayer in MultiLayer).
+- RemovedByCondition: inside a component its condition removes, a binding that fits no size and a connection to it
+  are no errors (TypeBinding._matchBindingInConditional, Typing._connectorRemoved): the rooms'
+  `bouConExt(nCon = nConExt, conPar = datConExt) if haveConExt` with `datConExt[max(1, nConExt)]`.
+=#
+
+const LIBRARY_PATTERNS = """
+package LibraryPatterns
+  package IteratorScope
+    function g
+      input Integer N;
+      output Real y;
+    protected
+      Integer i;
+    algorithm
+      y := 0;
+      for k in 1:2 loop
+        i := 1;
+        for i in 2:N - 1 loop
+          y := y + i;
+        end for;
+        i := N;
+        y := y + i;
+      end for;
+    end g;
+
+    model M
+      parameter Real p = g(4);
+      Real x[2];
+    equation
+      for k in 1:2 loop
+        x[k] = sum(j for j in 1:2) + sum(j for j in 1:3) + p * time;
+      end for;
+    end M;
+  end IteratorScope;
+
+  package FunctionParameter
+    record R
+      parameter Real v[:];
+      parameter Real w[size(v, 1)];
+    end R;
+
+    record Peak
+      Real a;
+      Real b;
+    end Peak;
+
+    function interpolate
+      input Real x;
+      input Real xSup[:];
+      input Real ySup[size(xSup, 1)];
+      output Real y;
+    algorithm
+      y := ySup[1] + (x - xSup[1]) * (ySup[2] - ySup[1]) / (xSup[2] - xSup[1]);
+    end interpolate;
+
+    function peak "Protected parameters of a function bound to its inputs, one through a call"
+      input R r;
+      output Peak p;
+    protected
+      parameter Integer n = size(r.v, 1);
+      parameter Real half = if max(r.v) < 1e-6 then 0 else r.v[n] / 2;
+      parameter Real atHalf = if max(r.v) < 1e-6 then 0 else interpolate(x = half, xSup = r.v, ySup = r.w);
+      Real s[n];
+    algorithm
+      s := r.v;
+      p.a := half;
+      p.b := atHalf + s[1];
+    end peak;
+
+    model M
+      parameter R r(v = {1.0, 2.0, 4.0}, w = {10.0, 20.0, 40.0});
+      final parameter Peak p = peak(r);
+      Real y = p.b * time;
+    end M;
+  end FunctionParameter;
+
+  package RaggedLayers
+    model Layer
+      parameter Integer nSta = 2;
+      parameter Real z[nSta] = zeros(nSta);
+      Real T[nSta](start = {1.0 * i for i in 1:nSta});
+    equation
+      der(T) = z - T;
+    end Layer;
+
+    model M
+      Layer lay[2](nSta = {2, 3});
+    end M;
+  end RaggedLayers;
+
+  package RemovedByCondition
+    connector C
+      Real v;
+      flow Real i;
+    end C;
+
+    model Sub
+      parameter Integer n;
+      parameter Real a[n];
+      C c[n];
+    equation
+      c.i = a .* c.v;
+    end Sub;
+
+    model M
+      parameter Integer n = 0;
+      parameter Real a[max(1, n)] = fill(1.0, max(1, n));
+      Sub sub(n = n, a = a) if n > 0;
+      C c[max(1, n)];
+    equation
+      connect(sub.c, c);
+      c.v = fill(time, max(1, n));
+    end M;
+  end RemovedByCondition;
+end LibraryPatterns;
+"""
+
+@testset "patterns of other libraries" begin
+  local flat = (model::String) -> begin
+    local fm = OMFrontend.instantiate("LibraryPatterns." * model; string = LIBRARY_PATTERNS)
+    (OMFrontend.toFlatModelica(fm.model, fm.functions), fm.warnings)
+  end
+  local (iterators::String, warnings) = flat("IteratorScope.M")
+  #= g(4): each of the two rounds adds 2 + 3 (the inner loop) and 4 (the variable after it) =#
+  @test occursin("p = 18.0", iterators) && isempty(warnings)
+  #= half = v[3] / 2 = 2; atHalf = 10 + (2 - 1) * (20 - 10) / (2 - 1) = 20; b = atHalf + v[1] = 21 =#
+  @test occursin("Peak'(2.0, 21.0)", flat("FunctionParameter.M")[1])
+  local ragged::String = flat("RaggedLayers.M")[1]
+  @test occursin("'lay[2].T[3]'", ragged) && occursin("start = 3.0", ragged) && !occursin("'lay[1].T[3]'", ragged)
+  local removed::String = flat("RemovedByCondition.M")[1]
+  @test occursin("'c[1].v'", removed) && !occursin("sub", removed)
+end

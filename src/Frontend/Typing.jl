@@ -581,6 +581,41 @@ function _componentTypeOnly(inComponent::InstNode, origin::ORIGIN_Type)::Modelic
   return liftArrayLeftList(ty, arrayList(c.dimensions))
 end
 
+"""
+Whether the connector `exp` names, or a component it is in, has a condition that is false (for every element of an
+array of components). A condition that does not evaluate removes nothing.
+"""
+function _connectorRemoved(@nospecialize(exp::Expression), origin::ORIGIN_Type)::Bool
+  exp isa CREF_EXPRESSION || return false
+  local cref::ComponentRef = exp.cref
+  while isvariant(cref, COMPONENT_REF_CREF)
+    local n::InstNode = node(cref)
+    if isComponent(n)
+      local c::Component = component(n)
+      isvariant(c, DELETED_COMPONENT) && return true
+      ((isvariant(c, TYPED_COMPONENT) || isvariant(c, UNTYPED_COMPONENT)) && _conditionFalse(c.condition, origin)) && return true
+    end
+    cref = cref.restCref
+  end
+  return false
+end
+
+function _conditionFalse(condition::Binding, origin::ORIGIN_Type)::Bool
+  isBound(condition) || return false
+  local value::Expression
+  ErrorExt.setCheckpoint("NFTyping._conditionFalse")
+  try
+    value = stripBindingInfo(evalExpChecked(getTypedExp(typeComponentCondition(condition, origin)))[2])
+  catch err
+    ErrorExt.rollBack("NFTyping._conditionFalse")
+    (err isa MetaModelica.MetaModelicaException || err isa MetaModelica.ImmutableListException) || rethrow()
+    return false
+  end
+  ErrorExt.rollBack("NFTyping._conditionFalse")
+  arrayAllEqual(value) && (value = arrayFirstScalar(value))
+  return value isa BOOLEAN_EXPRESSION && !value.value
+end
+
 function typeComponentChildren!(node::InstNode, origin::ORIGIN_Type)::Nothing
   local c = component(node)
   local classInst = typeComponents(c.classInst, origin)
@@ -3310,7 +3345,10 @@ end
   if !(isExpandableConnector(arrayElementType(lhs_ty)) || isExpandableConnector(arrayElementType(rhs_ty)))
     (lhs, rhs, _, mk) =
        matchExpressions(lhs, lhs_ty, rhs, rhs_ty, true#=allowUnknown = true=#)
-    if isIncompatibleMatch(mk)
+    #= Not an error where a connector is removed by a condition (omc typeConnect: a deleted connector is not matched):
+       the connection goes with it. Buildings' rooms: `connect(irRadExc.conSurBou, surf_surBou)`, `surf_surBou[nSurBou]
+       if haveSurBou` against `conSurBou[max(1, nSurBou)]`. =#
+    if isIncompatibleMatch(mk) && !(_connectorRemoved(lhs, origin) || _connectorRemoved(rhs, origin))
       Error.addSourceMessage(
         Error.INVALID_CONNECTOR_VARIABLE,
         list(
