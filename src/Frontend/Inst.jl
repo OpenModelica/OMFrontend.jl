@@ -3609,7 +3609,10 @@ function isExpressionNotFixed(@nospecialize(exp::Expression); requireFinal::Bool
         isNotFixed
       end
 
-      _ => containsShallow(exp, (@nospecialize(exp::Expression),) -> isExpressionNotFixed(exp))
+      #= With the depth left (omc): at the default depth of 4 a condition `not have_controlVolume`, bound through
+         more levels of `final energyDynamics = energyDynamics`, was "not fixed" (Buildings'
+         PartialThreeWayResistance: "connect may not be used inside if-equations with non-parametric conditions"). =#
+      _ => containsShallow(exp, (@nospecialize(x::Expression),) -> isExpressionNotFixed(x; requireFinal = requireFinal, maxDepth = maxDepth))
     end
   end
   return isNotFixed
