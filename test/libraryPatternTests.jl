@@ -11,8 +11,11 @@ Patterns of other libraries (Buildings 13.0.0) that the frontend did not take, o
   array constructor's range `1:nSta` (BuiltinCall.typeFillCall2, Ceval._valueDimensionCount): each element its own
   (HeatTransfer.Conduction.SingleLayer in MultiLayer).
 - RemovedByCondition: inside a component its condition removes, a binding that fits no size and a connection to it
-  are no errors (TypeBinding._matchBindingInConditional, Typing._connectorRemoved): the rooms'
+  are no errors (Typing._removedByCondition!, Typing._connectorRemoved): the rooms'
   `bouConExt(nCon = nConExt, conPar = datConExt) if haveConExt` with `datConExt[max(1, nConExt)]`.
+- RecordArray: the value of an array of records without a binding of its own is one record per element, of that
+  element's fields (Ceval.makeComponentBinding); every element had the fields' whole arrays, "got non-record
+  binding" for a record field and an array bound to a scalar field (the rooms' `air(datConPar = datConPar)`).
 =#
 
 const LIBRARY_PATTERNS = """
@@ -124,6 +127,29 @@ package LibraryPatterns
       c.v = fill(time, max(1, n));
     end M;
   end RemovedByCondition;
+
+  package RecordArray
+    record Layer
+      parameter Real d = 1;
+    end Layer;
+
+    record Construction
+      parameter Layer lay;
+      parameter Real A = 1;
+    end Construction;
+
+    model Air
+      parameter Integer n = 1;
+      parameter Construction dat[n];
+      Real x = dat[2].A * dat[3].lay.d * time;
+    end Air;
+
+    model M
+      parameter Layer l1(d = 1), l2(d = 2), l3(d = 3);
+      parameter Construction dat[3](lay = {l1, l2, l3}, A = {10, 20, 30});
+      Air air(final n = 3, final dat = dat);
+    end M;
+  end RecordArray;
 end LibraryPatterns;
 """
 
@@ -141,4 +167,7 @@ end LibraryPatterns;
   @test occursin("'lay[2].T[3]'", ragged) && occursin("start = 3.0", ragged) && !occursin("'lay[1].T[3]'", ragged)
   local removed::String = flat("RemovedByCondition.M")[1]
   @test occursin("'c[1].v'", removed) && !occursin("sub", removed)
+  local records::String = flat("RecordArray.M")[1]
+  @test occursin("'air.dat[2]' = 'LibraryPatterns.RecordArray.Construction'(20.0)", records) &&
+        occursin("'air.dat[3]'.lay = 'LibraryPatterns.RecordArray.Layer'(3.0)", records)
 end

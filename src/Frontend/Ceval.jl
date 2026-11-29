@@ -765,9 +765,28 @@ function makeComponentBinding(
   local is_array::Bool = isvariant(ty, TYPE_ARRAY)
   local elem_ty::ModelicaType = is_array ? ty.elementType : ty
   (isvariant(elem_ty, TYPE_COMPLEX) && elem_ty.complexTy isa COMPLEX_RECORD) || return EMPTY_BINDING
-  exp = makeRecordBindingExp(component.classInst, elem_ty.complexTy.constructor, ty, cref)
+  local type_node::InstNode = component.classInst
+  local record_node::InstNode = elem_ty.complexTy.constructor
+  #= An array of records: one record per element, of that element's fields (omc: mapCrefScalars). One record of the
+     fields' arrays copied to every element gave each element's field the whole array (Buildings' MixedAir,
+     air(datConPar = datConPar): `air.datConPar[1].layers` bound to the three constructions). The cref of one
+     element (`dat[2]`): that element's record at every index, the caller applies the cref's subscripts. =#
+  local per_element::Bool = false
+  if is_array
+    local (base::ComponentRef, subs::List{Subscript}) = stripSubscripts(cref)
+    if !(listLength(subs) == dimensionCount(ty) && all(isScalar, subs))
+      local elements::Expression
+      (elements, per_element) = expandCref(fromCref(base))
+      if per_element
+        exp = _mapCrefScalars(elements, (cr::ComponentRef) -> makeRecordBindingExp(type_node, record_node, elem_ty, cr))
+      end
+    end
+  end
+  if !per_element
+    exp = makeRecordBindingExp(type_node, record_node, ty, cref)
+    (is_array && !(exp isa EVAL_FAILURE)) && (exp = splitRecordArrayExp(exp))
+  end
   exp isa EVAL_FAILURE && return EMPTY_BINDING
-  is_array && (exp = splitRecordArrayExp(exp))
   local exp_ty::ModelicaType = typeOf(exp)
   local binding::Binding = CEVAL_BINDING(BINDING_EXP(exp, exp_ty, exp_ty, list(node), true))
   hasSubscripts(cref) || updateComponent!(setBinding(binding, component), node)
@@ -913,6 +932,23 @@ function makeRecordBindingExp(
     args[i] = arg
   end
   return makeRecord(scopePath(recordNode), recordType, args)
+end
+
+"""
+`f` applied to each scalar cref of an expanded cref, the result an array of the same dimensions (omc
+Expression.mapCrefScalars2); `EVAL_FAILED` at the first cref `f` fails for.
+"""
+function _mapCrefScalars(@nospecialize(exp::Expression), f::F)::Expression where {F}
+  exp isa CREF_EXPRESSION && return f(exp.cref)
+  (exp isa ARRAY_EXPRESSION && !isempty(exp.elements)) || return exp
+  local elements::Vector{Expression} = Vector{Expression}(undef, length(exp.elements))
+  for i in eachindex(elements)
+    local e::Expression = _mapCrefScalars(exp.elements[i], f)
+    e isa EVAL_FAILURE && return e
+    elements[i] = e
+  end
+  return makeArray(liftArrayLeft(typeOf(elements[1]), fromInteger(length(elements))), elements;
+                   literal = all(isLiteral, elements))
 end
 
 function splitRecordArrayExp(exp::RECORD_EXPRESSION)::Expression
