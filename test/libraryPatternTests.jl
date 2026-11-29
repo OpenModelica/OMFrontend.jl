@@ -209,6 +209,8 @@ end LibraryPatterns;
   @test occursin("'con[2].lay[1].T[3]'", nested) && occursin("'con[2].lay[2].T[2]'", nested) &&
         occursin("'con[2].T[5]'", nested) && !occursin("'con[1].lay[1].T[3]'", nested) &&
         !occursin("'con[1].lay[2]", nested) && !occursin("'con[1].T[3]'", nested)
+  #= The subscript `sum(layers.nSta[k] for k in 1:i - 1) + j` evaluated (SimplifyExp.simplifyReduction). =#
+  @test occursin("'con[2].T[4]' = 'con[2].lay[2].T[1]'", nested)
   local records::String = flat("RecordArray.M")[1]
   @test occursin("'air.dat[2]' = 'LibraryPatterns.RecordArray.Construction'(20.0)", records) &&
         occursin("'air.dat[3]'.lay = 'LibraryPatterns.RecordArray.Layer'(3.0)", records)

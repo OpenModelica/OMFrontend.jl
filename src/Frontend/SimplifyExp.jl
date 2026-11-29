@@ -218,17 +218,44 @@ end
 
       TYPED_ARRAY_CONSTRUCTOR(__) => simplifyArrayConstructor(call)
 
-      TYPED_REDUCTION(__) => begin
-        @assign call.exp = simplify(call.exp)
-        @assign call.iters =
-          list((Util.tuple21(i), simplify(Util.tuple22(i))) for i in call.iters)
-        CALL_EXPRESSION(call)
-      end
+      TYPED_REDUCTION(__) => simplifyReduction(call)
 
       _ => callExp
     end
   end
   return callExp
+end
+
+"""
+omc SimplifyExp.simplifyReduction: one iterator over an empty range is the reduction's default value, over one
+element the expression for that element; a reduction of constants and structural parameters is evaluated (a
+for-equation's subscript `T[sum(nSta[k] for k in 1:i - 1) + j]` stayed `T[sum({3, 2}[k] for k in 1:0) + 1]`).
+Any other keeps its form, its parts simplified.
+"""
+function simplifyReduction(call::Call)::Expression
+  local iters::List{Tuple{InstNode, Expression}} =
+    list((Util.tuple21(i), simplify(Util.tuple22(i))) for i in call.iters)
+  if listLength(iters) == 1
+    local (iter::InstNode, range::Expression) = listHead(iters)
+    local range_ty::ModelicaType = typeOf(range)
+    if isArray(range_ty) && listLength(arrayDims(range_ty)) == 1 && isKnown(listHead(arrayDims(range_ty)))
+      local n::Int = size(listHead(arrayDims(range_ty)))
+      if n == 0 && isSome(call.defaultExp)
+        return Util.getOption(call.defaultExp)
+      elseif n == 1
+        local (elements::Expression, expanded::Bool) = expand(range)
+        if expanded
+          return simplify(replaceIterator(call.exp, iter, arrayScalarElement(elements)))
+        end
+      end
+    end
+  end
+  if call.var <= Variability.STRUCTURAL_PARAMETER
+    return tryEvalExp(CALL_EXPRESSION(call))
+  end
+  @assign call.exp = simplify(call.exp)
+  @assign call.iters = iters
+  return CALL_EXPRESSION(call)
 end
 
 const CONST_FOLD_CACHE = Dict{String,Expression}()
