@@ -320,16 +320,20 @@ constructions `conPar[0]` is bound to one record ("Type mismatch in binding conP
 [0], got [1]"), in a component that is not there. omc does not type the children of such a component.
 """
 function _matchBindingInConditional(typed::Binding, untyped::Binding, c::Component, name::String, node::InstNode)::Binding
-  (isBound(c.condition) || !_insideConditional(node)) && return matchBinding(typed, c.ty, name, node)
+  #= The enclosing components are looked at only where the match fails: nothing on the way of a binding that fits. =#
   ErrorExt.setCheckpoint("NFTyping._matchBindingInConditional")
   local matched::Binding
   try
     matched = matchBinding(typed, c.ty, name, node)
   catch err
-    local messages = ErrorExt.getCheckpointMessages()
+    if (err isa MetaModelica.MetaModelicaException || err isa MetaModelica.ImmutableListException) &&
+       !isBound(c.condition) && _insideConditional(node)
+      local messages = ErrorExt.getCheckpointMessages()
+      ErrorExt.delCheckpoint("NFTyping._matchBindingInConditional")
+      return INVALID_BINDING(untyped, messages)
+    end
     ErrorExt.delCheckpoint("NFTyping._matchBindingInConditional")
-    (err isa MetaModelica.MetaModelicaException || err isa MetaModelica.ImmutableListException) || rethrow()
-    return INVALID_BINDING(untyped, messages)
+    rethrow()
   end
   ErrorExt.delCheckpoint("NFTyping._matchBindingInConditional")
   return matched
