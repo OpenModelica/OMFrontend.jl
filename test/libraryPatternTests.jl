@@ -13,6 +13,10 @@ Patterns of other libraries (Buildings 13.0.0) that the frontend did not take, o
 - RemovedByCondition: inside a component its condition removes, a binding that fits no size and a connection to it
   are no errors (Typing._removedByCondition!, Typing._connectorRemoved): the rooms'
   `bouConExt(nCon = nConExt, conPar = datConExt) if haveConExt` with `datConExt[max(1, nConExt)]`.
+- NestedSizes: a size read from a record of the enclosing array's elements, `layers.nSta[i]` and `sum(layers.nSta)`
+  in `Multi con[2](layers = {c1, c2})`, is each construction's own (Ceval._enclosingDimensionsKept,
+  _overEnclosingElements): every construction had the first one's sizes, "Subscript '3' for dimension 1 (size = 2)
+  of T is out of bounds" (HeatTransfer.Conduction.MultiLayer in the rooms' arrays of constructions).
 - RecordArray: the value of an array of records without a binding of its own is one record per element, of that
   element's fields (Ceval.makeComponentBinding); every element had the fields' whole arrays, "got non-record
   binding" for a record field and an array bound to a scalar field (the rooms' `air(datConPar = datConPar)`).
@@ -128,6 +132,39 @@ package LibraryPatterns
     end M;
   end RemovedByCondition;
 
+  package NestedSizes
+    model Layer
+      parameter Integer nSta2 = 2;
+      final parameter Integer nSta = max(nSta2, 2);
+      Real T[nSta];
+    equation
+      der(T) = -T;
+    end Layer;
+
+    record Construction
+      parameter Integer nLay = 1;
+      parameter Integer nSta[nLay];
+    end Construction;
+
+    model Multi
+      parameter Construction layers;
+      parameter Integer nLay = layers.nLay;
+      Layer lay[nLay](final nSta2 = {layers.nSta[i] for i in 1:nLay});
+      Real T[sum(layers.nSta)];
+    equation
+      for i in 1:nLay loop
+        for j in 1:layers.nSta[i] loop
+          T[sum(layers.nSta[k] for k in 1:i - 1) + j] = lay[i].T[j];
+        end for;
+      end for;
+    end Multi;
+
+    model M
+      parameter Construction c1(nLay = 1, nSta = {2}), c2(nLay = 1, nSta = {3});
+      Multi con[2](layers = {c1, c2});
+    end M;
+  end NestedSizes;
+
   package RecordArray
     record Layer
       parameter Real d = 1;
@@ -167,6 +204,9 @@ end LibraryPatterns;
   @test occursin("'lay[2].T[3]'", ragged) && occursin("start = 3.0", ragged) && !occursin("'lay[1].T[3]'", ragged)
   local removed::String = flat("RemovedByCondition.M")[1]
   @test occursin("'c[1].v'", removed) && !occursin("sub", removed)
+  local nested::String = flat("NestedSizes.M")[1]
+  @test occursin("'con[2].lay[1].T[3]'", nested) && occursin("'con[2].T[3]'", nested) &&
+        !occursin("'con[1].lay[1].T[3]'", nested) && !occursin("'con[1].T[3]'", nested)
   local records::String = flat("RecordArray.M")[1]
   @test occursin("'air.dat[2]' = 'LibraryPatterns.RecordArray.Construction'(20.0)", records) &&
         occursin("'air.dat[3]'.lay = 'LibraryPatterns.RecordArray.Layer'(3.0)", records)

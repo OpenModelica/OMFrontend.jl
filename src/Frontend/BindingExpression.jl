@@ -115,12 +115,43 @@ function bindingExpMap2(@nospecialize(exp::Expression), evalFunc::EvalFunc, most
   local parents::List{InstNode}
   local is_each::Bool
   @match BINDING_EXP(exp = e, expType = exp_ty, parents = parents, isEach = is_each) = mostPropagatedExp
-  dims = ListUtil.firstN(arrayDims(exp_ty), mostPropagatedCount, Dimension)
   func = @closure (x, y) -> bindingExpMap3(x, evalFunc, y)
-  result = vectorize(exp, dims, func)
+  #= An evaluated value's own elements give the sizes: the elements of enclosing component arrays can differ in
+     size (constructions with 3 and 2 layers, {{6, 1, 1}, {1, 1}}), which the type's dimensions do not say. =#
+  local value::Expression = stripBindingInfo(e)
+  if nestsArrays(value, mostPropagatedCount)
+    result = vectorizeByValue(exp, value, mostPropagatedCount, func, nil)
+  else
+    dims = ListUtil.firstN(arrayDims(exp_ty), mostPropagatedCount, Dimension)
+    result = vectorize(exp, dims, func)
+  end
   (exp_ty, bind_ty) = bindingExpType(result, mostPropagatedCount)
   result = BINDING_EXP(result, exp_ty, bind_ty, parents, is_each)
   result
+end
+
+"""Whether `value` is array literals nested `count` deep, none of them empty."""
+function nestsArrays(@nospecialize(value::Expression), count::Int)::Bool
+  count == 0 && return true
+  (value isa ARRAY_EXPRESSION && !isempty(value.elements)) || return false
+  count == 1 && return true
+  for el in value.elements
+    nestsArrays(el, count - 1) || return false
+  end
+  return true
+end
+
+"""`vectorize` over the first `count` dimensions of `value`, each array's own length (see bindingExpMap2)."""
+function vectorizeByValue(@nospecialize(exp::Expression), @nospecialize(value::Expression), count::Int, func::FuncT,
+                          accumSubs::List{<:Subscript})::Expression
+  count == 0 && return func(exp, listReverse(accumSubs))
+  local elements::Vector{Expression} = (value::ARRAY_EXPRESSION).elements
+  local expl::Vector{Expression} = Vector{Expression}(undef, length(elements))
+  for i in eachindex(elements)
+    expl[i] = vectorizeByValue(exp, elements[i], count - 1, func,
+                               Cons{Subscript}(SUBSCRIPT_INDEX(INTEGER_EXPRESSION(i)), accumSubs))
+  end
+  return makeArray(liftArrayLeft(typeOf(expl[1]), fromInteger(length(expl))), expl)
 end
 
 """Calls the given function on each element of a binding expression."""
