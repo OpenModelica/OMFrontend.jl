@@ -1036,12 +1036,20 @@ function evalTypename(ty::ModelicaType, @nospecialize(originExp::Expression), @n
 end
 
 function evalRange(rangeExp::RANGE_EXPRESSION, @nospecialize(target::EvalTarget))::Expression
-  local start_exp::Expression = _evalValue(rangeExp.start, target)
+  local start_exp::Expression = evalExp_impl(rangeExp.start, target)
   start_exp isa EVAL_FAILURE && return start_exp
   local step_exp::Option{Expression} = evalExpOpt(rangeExp.step, target)
   _failedOpt(step_exp) && return EVAL_FAILED
-  local stop_exp::Expression = _evalValue(rangeExp.stop, target)
+  local stop_exp::Expression = evalExp_impl(rangeExp.stop, target)
   stop_exp isa EVAL_FAILURE && return stop_exp
+  #= A bound over enclosing component arrays (`1:nLay`, nLay {3, 2} over the constructions): each element's range.
+     Without its binding information the bound was the array, "evalRangeExp got invalid arguments (1, {3, 2})". =#
+  if !isRange(target) && (propagatedDimCount(start_exp) > 0 || propagatedDimCount(stop_exp) > 0)
+    return _bindingExpMapEval(RANGE_EXPRESSION(rangeExp.ty, start_exp, step_exp, stop_exp),
+                              (r) -> evalRangeExp(r::RANGE_EXPRESSION))
+  end
+  start_exp = getBindingExp(start_exp)
+  stop_exp = getBindingExp(stop_exp)
   if isRange(target)
     local ty::ModelicaType = getRangeType(start_exp, step_exp, stop_exp, arrayElementType(rangeExp.ty),
                                           EvalTarget_getInfo(target))
@@ -2214,7 +2222,7 @@ end
 function evalArrayConstructor(@nospecialize(exp::Expression), iterators::List{<:Tuple{<:InstNode, Expression}})::Expression
   local result::Expression = Base.first(evalExpPartial(exp))
   result isa EVAL_FAILURE && return result
-  return _bindingExpMapEval(result, (expArg) -> evalArrayConstructor2(expArg, iterators))
+  return _mapOverIterations(result, iterators, evalArrayConstructor2)
 end
 
 function evalArrayConstructor2(@nospecialize(exp::Expression), iterators::List{<:Tuple{<:InstNode, Expression}})::Expression
@@ -2254,8 +2262,6 @@ function evalArrayConstructor3(
   local iters_rest::List{Pointer{Expression}} = listRest(iterators)
   local range_exp::Expression = evalExp_impl(listHead(ranges), EVALTARGET_IGNORE_ERRORS())
   range_exp isa EVAL_FAILURE && return range_exp
-  range_exp isa BINDING_EXP && propagatedDimCount(range_exp) > 0 &&
-    return _overRangeElements(exp, range_exp, ranges_rest, (e, rs) -> evalArrayConstructor3(e, rs, iterators))
   local range_iter::ExpressionIterator = fromExpToExpressionIterator(range_exp)
   local expV::Vector{Expression} = Expression[]
   local value::Expression
@@ -2271,17 +2277,42 @@ function evalArrayConstructor3(
   return makeArray(liftArrayLeft(ty, fromInteger(length(expV))), expV, literal = true)
 end
 
-#= An iteration range that is a value over enclosing component arrays (`for i in 1:nLay`, nLay {3, 2} over the
-   constructions; `for i in layers.nSta`): the loop `f(body, ranges)` run for each of their elements, with that
-   element's range. Iterated as it is, the range gave every element the scalars of them all. =#
-function _overRangeElements(@nospecialize(exp::Expression), range::BINDING_EXP, rangesRest::List{Expression},
+#= The loop `f(body, iterators)` of an array constructor or reduction, for each element of the bindings propagated
+   through component arrays in its body (bindingExpMap) and in its ranges: a range that is a value over enclosing
+   component arrays (`for i in 1:nLay`, nLay {3, 2} over the constructions; `for i in layers.nSta`) is each
+   element's own, with the body of the same element. Iterated as it is, such a range gave every element the scalars
+   of them all. A range that reads an iterator is evaluated when its loop starts, as before. =#
+function _mapOverIterations(@nospecialize(body::Expression), iterators::List{<:Tuple{<:InstNode, Expression}},
                             f::F)::Expression where {F}
-  local carrier::Expression = TUPLE_EXPRESSION(TYPE_UNKNOWN(), Cons{Expression}(exp, Cons{Expression}(range, rangesRest)))
+  #= The ranges evaluated once here (the loops then start from their values). =#
+  local propagated::Bool = false
+  local evaluated::List{Tuple{InstNode, Expression}} = nil
+  for (node::InstNode, range::Expression) in iterators
+    local value::Expression = range
+    if !(range isa ARRAY_EXPRESSION && range.literal) && !contains(range, _isIteratorCref)
+      value = evalExp_impl(range, EVALTARGET_IGNORE_ERRORS())
+      value isa EVAL_FAILURE && return value
+      propagated |= value isa BINDING_EXP && propagatedDimCount(value) > 0
+    end
+    evaluated = Cons{Tuple{InstNode, Expression}}((node, value), evaluated)
+  end
+  evaluated = listReverse(evaluated)
+  propagated || return _bindingExpMapEval(body, (@nospecialize(e::Expression),) -> f(e, evaluated))
+  local ranges::List{Expression} = list(r for (_, r) in evaluated)
+  local carrier::Expression = TUPLE_EXPRESSION(TYPE_UNKNOWN(), Cons{Expression}(body, ranges))
   return _bindingExpMapEval(carrier, (@nospecialize(x::Expression),) -> begin
     local parts::List{Expression} = (x::TUPLE_EXPRESSION).elements
-    f(listHead(parts), listRest(parts))::Expression
+    local its::List{Tuple{InstNode, Expression}} = nil
+    local ev::List{Tuple{InstNode, Expression}} = evaluated
+    for r in listRest(parts)
+      its = Cons{Tuple{InstNode, Expression}}((listHead(ev)[1], r), its)
+      ev = listRest(ev)
+    end
+    f(listHead(parts), listReverse(its))::Expression
   end)
 end
+
+_isIteratorCref(@nospecialize(exp::Expression))::Bool = exp isa CREF_EXPRESSION && isIterator(exp.cref)
 
 function evalReduction(
   fn::MODELICA_FUNCTION,
@@ -2290,7 +2321,7 @@ function evalReduction(
 )::Expression
   local result::Expression = Base.first(evalExpPartial(exp))
   result isa EVAL_FAILURE && return result
-  return _bindingExpMapEval(result, (e) -> evalReduction2(fn, e, iterators))
+  return _mapOverIterations(result, iterators, (e, its) -> evalReduction2(fn, e, its))
 end
 
 function evalReduction2(
@@ -2327,8 +2358,6 @@ function evalReduction3(
   local iters_rest::List{Pointer{Expression}} = listRest(iterators)
   local range_exp::Expression = evalExp_impl(listHead(ranges), EVALTARGET_IGNORE_ERRORS())
   range_exp isa EVAL_FAILURE && return range_exp
-  range_exp isa BINDING_EXP && propagatedDimCount(range_exp) > 0 &&
-    return _overRangeElements(exp, range_exp, ranges_rest, (e, rs) -> evalReduction3(e, rs, iterators, foldExp, fn))
   local range_iter::ExpressionIterator = fromExpToExpressionIterator(range_exp)
   local result::Expression = foldExp
   local value::Expression
