@@ -192,6 +192,8 @@ function typeComponentBindingRef2_typed(
   tyRef::Ref{ModelicaType},
   varRef::Ref{VariabilityType}
   )::InstNode
+  #= Removed by its condition when it was typed (`_removedByCondition!`): not typed further (omc typeComponentBinding). =#
+  isDeleted(c) && return node
   if isvariant(c.binding, UNTYPED_BINDING)
     #= The payload runs under the node's claim; children are typed after the
        claim is released so subtree fan-out never holds a lock across @sync. =#
@@ -420,6 +422,8 @@ function typeComponentBinding2_typed(
   origin::ORIGIN_Type,
   typeChildren::Bool,
   )::InstNode
+  #= Removed by its condition when it was typed (`_removedByCondition!`): not typed further (omc typeComponentBinding). =#
+  isDeleted(c) && return node
   local binding::Binding
   local nameStr::String
   local comp_var::VariabilityType

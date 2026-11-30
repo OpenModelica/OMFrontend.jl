@@ -209,6 +209,7 @@ The value of an expression, or `EVAL_FAILED` (see `EVAL_FAILURE`); binding infor
   elseif exp isa BINDING_EXP
     local be::Expression = evalExp_impl(exp.exp, target)
     be isa EVAL_FAILURE && return be
+    be isa BINDING_EXP && return _bindingOverEnclosing(exp, be)
     #= A new BINDING_EXP: the one evaluated is shared (a component's binding). =#
     return BINDING_EXP(be, exp.expType, exp.bindingType, exp.parents, exp.isEach)
   elseif exp isa TUPLE_EXPRESSION
@@ -428,9 +429,11 @@ function _elementContextSubscripts(parents::List{InstNode})::List{Subscript}
 end
 
 #= The dimensions of an evaluated value: an array literal's nesting under any binding info
-   (its type can be the element's: `abs(dp_nominal)` evaluated over the array modifier). =#
+   (its type can be the element's: `abs(dp_nominal)` evaluated over the array modifier). A range kept as a range
+   (`EVALTARGET_RANGE`): one more than its bounds' (`2:{2, 3}`, a bound's values over an array of components: 2). =#
 function _valueDimensionCount(@nospecialize(exp::Expression))::Int
   local e = stripBindingInfo(exp)
+  e isa RANGE_EXPRESSION && return 1 + max(_valueDimensionCount(e.start), _valueDimensionCount(e.stop))
   local depth = 0
   local x = e
   while x isa ARRAY_EXPRESSION && !isempty(x.elements)
@@ -491,6 +494,9 @@ function _subscriptByEnclosingElements(@nospecialize(exp::Expression), cref::Com
     ok || return EVAL_FAILED
     own = ownEval
   end
+  #= One element's value, as a read from the element context is: a binding evaluated with it is not kept in the
+     component the elements share (pum[1]'s `eff.per.V_max` was every pump's). =#
+  _elementContextUses()[] += 1
   return applySubscripts(list(own...), value)
 end
 
@@ -528,9 +534,16 @@ function evalComponentBinding2(
 )::Expression #= The expression returned if the binding couldn't be evaluated =#
   local exp::Expression
   local exp_origin::ORIGIN_Type = isFunction(explicitParent(node)) ? ORIGIN_FUNCTION : ORIGIN_CLASS
+  #= Evaluated for a dimension: the binding is typed in that context too (omc: nodeContext(node, target.context)),
+     so a cref's prefix in it is typed without its children (typeCref2). With them, `datPum(typ = pum1.typ)` read
+     for a dimension of datPum typed pum1's `dat = datPum`, which needs that dimension: "could not be evaluated
+     due to a cyclic dependency" (Buildings' Templates.Components.Validation.Pumps). =#
+  target isa EVALTARGET_DIMENSION && (exp_origin = setFlag(exp_origin, ORIGIN_DIMENSION))
   node = typeComponentBinding(node, exp_origin, false)
   local comp::Component = component(node)
   local binding::Binding = getBinding(comp)
+  #= The dimensions of enclosing component arrays the value keeps (see _enclosingDimensionsKept). =#
+  local kept::Int = 0
   if isUnbound(binding)
     #= Constructed for the node, for example a record with bindings on its fields but none on
        the record instance; else the component's start value (already evaluated). =#
@@ -564,6 +577,7 @@ function evalComponentBinding2(
     if extra > 0
       exp = _subscriptByEnclosingElements(exp, cref, extra, evalSubscripts,
                                           _readsOwnElement(cref, defaultExp, getType(comp), extra))
+      kept = _enclosingDimensionsKept(exp, comp)
     elseif uses[] == uses0
       @assign binding.bindingExp = exp
       @assign binding.evaluated = true
@@ -576,8 +590,11 @@ function evalComponentBinding2(
        each element's `per.haveWMot_nominal` the array {false, true}): its element. =#
     exp = binding.bindingExp
     local cextra::Int = _valueDimensionCount(exp) - dimensionCount(getType(comp))
-    cextra > 0 && (exp = _subscriptByEnclosingElements(exp, cref, cextra, evalSubscripts,
-                                                       _readsOwnElement(cref, defaultExp, getType(comp), cextra)))
+    if cextra > 0
+      exp = _subscriptByEnclosingElements(exp, cref, cextra, evalSubscripts,
+                                          _readsOwnElement(cref, defaultExp, getType(comp), cextra))
+      kept = _enclosingDimensionsKept(exp, comp)
+    end
   elseif isvariant(binding, UNBOUND)
     return printUnboundError(comp, target, defaultExp) ? EVAL_FAILED : defaultExp
   else
@@ -586,8 +603,9 @@ function evalComponentBinding2(
   end
   exp isa EVAL_FAILURE && return exp
   #= The cref's subscripts applied to the binding's value. =#
-  exp = subscriptEvaluatedBinding(exp, cref, evalSubscripts)
+  exp = subscriptEvaluatedBinding(exp, cref, evalSubscripts, kept)
   exp isa EVAL_FAILURE && return exp
+  kept > 0 && (exp = _overEnclosingElements(exp, cref, kept, typeOf(defaultExp)))
   return _liftToCrefDims(exp, defaultExp)
 end
 
@@ -605,7 +623,11 @@ function _liftToCrefDims(@nospecialize(exp::Expression), @nospecialize(defaultEx
   while value isa BINDING_EXP
     value = value.exp
   end
-  contains(value, isBindingExp) && return exp
+  #= An `each` binding is one value for every element, whatever is inside it (a record with bound fields,
+     `conPar[2](each layers = extConMat)` read as `conPar.layers`): lifted as well. Left as it was, the binding
+     `conExt[2](layers = conPar.layers)` held one record under a type of two, and an element's subscript was
+     applied to it ("too few dimensions"). =#
+  (exp isa BINDING_EXP && exp.isEach) || !contains(value, isBindingExp) || return exp
   local cref_ty = typeOf(defaultExp)
   local diff = dimensionCount(cref_ty) - dimensionCount(typeOf(value))
   diff == 0 && return value
@@ -616,6 +638,63 @@ function _liftToCrefDims(@nospecialize(exp::Expression), @nospecialize(defaultEx
     value = Base.first(liftArray(d, value))
   end
   return value
+end
+
+#= The leading dimensions an evaluated value still has over the enclosing component arrays (the value of every
+   element: `layers.nSta` of `Multi con[2](layers = {c1, c2})` read in Multi, {{2}, {3}}). The cref's own subscripts
+   apply past them: `layers.nSta[1]` is {2, 3}, each element's first, not con[1]'s {2} (Buildings' MultiLayer in an
+   array of constructions, `T[sum(layers.nSta)]` and `lay(nSta2 = {layers.nSta[i] for i in 1:nLay})`: every
+   construction got the first one's sizes). Not under binding information, whose parents place the subscripts. =#
+function _enclosingDimensionsKept(@nospecialize(exp::Expression), comp::Component)::Int
+  (exp isa EVAL_FAILURE || exp isa BINDING_EXP) && return 0
+  return max(0, _valueDimensionCount(exp) - dimensionCount(getType(comp)))
+end
+
+#= A value that keeps `kept` dimensions of enclosing component arrays (_enclosingDimensionsKept), as a binding
+   propagated through them: an operation on it is done for each element (bindingExpMap), `sum(layers.nSta)` is each
+   construction's sum ({2, 3}), not the sum over the constructions (5 for both). Its parents: the cref's nodes up to
+   the arrays those dimensions are of; the value as it is when they do not account for the dimensions. Not a cref
+   typed over those arrays (`conPar.haveOverhangOrSideFins` read outside conPar[nCon]): it names every element,
+   `anyTrue` of it is over them all. =#
+function _overEnclosingElements(@nospecialize(exp::Expression), cref::ComponentRef, kept::Int,
+                                @nospecialize(crefType::ModelicaType))::Expression
+  exp isa BINDING_EXP && return exp
+  local ty::ModelicaType = typeOf(exp)
+  (dimensionCount(ty) >= kept && dimensionCount(ty) > dimensionCount(crefType)) || return exp
+  #= The enclosing dimensions' sizes are what the operation runs over. =#
+  local known::Int = 0
+  for d in arrayDims(ty)
+    known < kept || break
+    isKnown(d) || return exp
+    known += 1
+  end
+  local parents::List{InstNode} = Cons{InstNode}(node(cref), nil)
+  local dims::Int = 0
+  local cr::ComponentRef = rest(cref)
+  while dims < kept && isvariant(cr, COMPONENT_REF_CREF) && isvariant(node(cr), COMPONENT_NODE)
+    parents = Cons{InstNode}(node(cr), parents)
+    listEmpty(getSubscripts(cr)) && (dims += dimensionCount(getType(node(cr))))
+    cr = rest(cr)
+  end
+  dims == kept || return exp
+  return BINDING_EXP(exp, ty, unliftArrayN(kept, ty), listReverse(parents), false)
+end
+
+#= The evaluated binding `exp` whose value `be` is over component arrays that enclose its own parents
+   (_overEnclosingElements: `lay[nLay](nSta2 = {layers.nSta[i] for i in 1:nLay})` in `Multi con[2]`, the value over
+   con): one binding over both, the enclosing arrays' dimensions first, as the value has them. Nested, an operation
+   subscripted the two by the same element (`{3}[2]`: con's index for lay). Any other value: nested as it was. =#
+function _bindingOverEnclosing(exp::BINDING_EXP, be::BINDING_EXP)::Expression
+  local nested::Expression = BINDING_EXP(be, exp.expType, exp.bindingType, exp.parents, exp.isEach)
+  (exp.isEach || be.isEach || propagatedDimCount(be) <= 0) && return nested
+  local enclosing::List{InstNode} = nil
+  for p in listRest(be.parents)
+    dimensionCount(getType(p)) > 0 || continue
+    any(q -> refEqual(q, p), exp.parents) && return nested
+    enclosing = Cons{InstNode}(p, enclosing)
+  end
+  listEmpty(enclosing) && return nested
+  return BINDING_EXP(be.exp, be.expType, exp.bindingType, listAppend(exp.parents, listReverse(enclosing)), false)
 end
 
 """Of BINDING_EXPs nested directly in each other, the innermost."""
@@ -634,6 +713,7 @@ function subscriptEvaluatedBinding(
   @nospecialize(exp::Expression),
   cref::ComponentRef,
   evalSubscripts::Bool,
+  kept::Int = 0, #= Leading dimensions the subscripts do not apply to (_enclosingDimensionsKept) =#
 )::Expression
 
   #= The subscripts of the first part of the cref are always applied; the rest of the cref
@@ -644,6 +724,15 @@ function subscriptEvaluatedBinding(
     local (ok::Bool, evaluated::List{Subscript}) = _evalSubscripts(subs)
     ok || return EVAL_FAILED
     subs = evaluated
+  end
+  if kept > 0 && !listEmpty(subs)
+    #= A subscript without a value yet (an iterator, `layers.nSta[i]` in an array constructor): one subscripted
+       expression, evaluated whole when it has one; applied now, each element kept its own (`{{2}[i], {3}[i]}`). =#
+    local literal::Bool = all(isScalarLiteral, subs)
+    for _ in 1:kept
+      subs = Cons{Subscript}(SUBSCRIPT_WHOLE(), subs)
+    end
+    return literal ? applySubscripts(subs, exp) : makeSubscriptedExp(subs, exp)
   end
   return subscriptEvaluatedBinding2(exp, cr, evalSubscripts, subs, subs)
 end
@@ -669,12 +758,40 @@ function subscriptEvaluatedBinding2(
     while !(listEmpty(parents) || refEqual(listHead(parents), cr_node))
       parents = listRest(parents)
     end
+    #= An enclosing array the cref names whole (`pum.per.pressure.V[3]` over pum[2]): the element whose binding is
+       being evaluated, if the context names one of that array (read inside pum[1]'s `eff(per(pressure = if
+       per.V_max > 0 then ...))`); else it keeps its dimensions, the cref's own subscripts apply past them (each
+       pump's V[3]), not to them ("{{0, 1, 2}, {0, 2, 4}}[3]"). =#
+    local whole::List{Subscript} = nil
+    local own_part::Bool = true
+    local in_context::Bool = !_isEmptyContext()
+    local from_context::Bool = false
     while !listEmpty(parents) && refEqual(listHead(parents), cr_node)
-      subs = listAppend(getSubscripts(cr), subs)
+      local part_subs::List{Subscript} = getSubscripts(cr)
+      subs = listAppend(part_subs, subs)
+      if !own_part && listEmpty(part_subs)
+        local part_dims::Int = dimensionCount(getType(cr_node))
+        in_context && part_dims > 0 && (part_subs = _contextSubscriptsOf(cr_node))
+        if listEmpty(part_subs)
+          for _ in 1:part_dims
+            part_subs = Cons{Subscript}(SUBSCRIPT_WHOLE(), part_subs)
+          end
+        else
+          from_context = true
+        end
+      end
+      whole = listAppend(part_subs, whole)
+      own_part = false
       parents = listRest(parents)
       cr = rest(cr)
       isEmpty(cr) && break
       cr_node = node(cr)
+    end
+    #= Only when they are the dimensions the binding is propagated through, and there is something to place. =#
+    if (from_context || !listEmpty(subscripts)) && listLength(whole) > listLength(subs) &&
+       listLength(whole) == propagatedDimCount(exp)
+      subs = whole
+      from_context && (_elementContextUses()[] += 1)
     end
     #= Parents the cref has no parts for (a binding read inside an element's binding): their
        subscripts from the element context. =#
@@ -763,12 +880,41 @@ function makeComponentBinding(
   local is_array::Bool = isvariant(ty, TYPE_ARRAY)
   local elem_ty::ModelicaType = is_array ? ty.elementType : ty
   (isvariant(elem_ty, TYPE_COMPLEX) && elem_ty.complexTy isa COMPLEX_RECORD) || return EMPTY_BINDING
-  exp = makeRecordBindingExp(component.classInst, elem_ty.complexTy.constructor, ty, cref)
+  local type_node::InstNode = component.classInst
+  local record_node::InstNode = elem_ty.complexTy.constructor
+  #= An array of records: one record per element, of that element's fields (omc: mapCrefScalars). One record of the
+     fields' arrays copied to every element gave each element's field the whole array (Buildings' MixedAir,
+     air(datConPar = datConPar): `air.datConPar[1].layers` bound to the three constructions). The cref of one
+     element (`dat[2]`): that element's record at every index, the caller applies the cref's subscripts. =#
+  local per_element::Bool = false
+  local uses0::Int = _elementContextUses()[]
+  if is_array
+    local (base::ComponentRef, subs::List{Subscript}) = stripSubscripts(cref)
+    if !(listLength(subs) == dimensionCount(ty) && all(isScalar, subs))
+      local elements::Expression
+      (elements, per_element) = expandCref(fromCref(base))
+      if per_element
+        exp = _mapCrefScalars(elements, (cr::ComponentRef) -> makeRecordBindingExp(type_node, record_node, elem_ty, cr))
+      end
+    end
+  end
+  if !per_element
+    exp = makeRecordBindingExp(type_node, record_node, ty, cref)
+    (is_array && !(exp isa EVAL_FAILURE)) && (exp = splitRecordArrayExp(exp))
+  end
   exp isa EVAL_FAILURE && return EMPTY_BINDING
-  is_array && (exp = splitRecordArrayExp(exp))
-  local exp_ty::ModelicaType = typeOf(exp)
-  local binding::Binding = CEVAL_BINDING(BINDING_EXP(exp, exp_ty, exp_ty, list(node), true))
-  hasSubscripts(cref) || updateComponent!(setBinding(binding, component), node)
+  local binding::Binding
+  local over::Expression = is_array ? exp : _recordOverEnclosing(exp, cref, ty)
+  if over isa BINDING_EXP
+    binding = CEVAL_BINDING(over)
+  else
+    local exp_ty::ModelicaType = typeOf(exp)
+    binding = CEVAL_BINDING(BINDING_EXP(exp, exp_ty, exp_ty, list(node), true))
+  end
+  #= Kept in the component for the next read, unless it is one element's: of a subscripted cref, or made from
+     fields read for the element whose binding is being evaluated (`per.pressure` in pum[1]'s `eff(per(pressure =
+     per.pressure))`: pum[1]'s curve was every pump's). =#
+  (hasSubscripts(cref) || _elementContextUses()[] != uses0) || updateComponent!(setBinding(binding, component), node)
   return binding
 end
 
@@ -913,6 +1059,43 @@ function makeRecordBindingExp(
   return makeRecord(scopePath(recordNode), recordType, args)
 end
 
+#= A record made from fields that are values over enclosing component arrays (`pum.per.pressure`, its V =
+   m * {0, 1, 2} with m over pum[2]): one record for each of their elements, marked as a binding propagated through
+   them (_overEnclosingElements); `record` when no field is such a value. One record of the fields' values over
+   every pump was each pump's curve: "got non-record binding {peak(...), peak(...)}" (Buildings' movers in arrays). =#
+function _recordOverEnclosing(@nospecialize(record::Expression), cref::ComponentRef,
+                              @nospecialize(recordType::ModelicaType))::Expression
+  record isa RECORD_EXPRESSION || return record
+  local propagated::Bool = false
+  for field in record.elements
+    propagated = field isa BINDING_EXP && propagatedDimCount(field) > 0
+    propagated && break
+  end
+  propagated || return record
+  local mapped::Expression = bindingExpMap(record, _sameExpression)
+  mapped isa BINDING_EXP || return record
+  return _overEnclosingElements(mapped.exp, cref, propagatedDimCount(mapped), recordType)
+end
+
+_sameExpression(@nospecialize(exp::Expression))::Expression = exp
+
+"""
+`f` applied to each scalar cref of an expanded cref, the result an array of the same dimensions (omc
+Expression.mapCrefScalars2); `EVAL_FAILED` at the first cref `f` fails for.
+"""
+function _mapCrefScalars(@nospecialize(exp::Expression), f::F)::Expression where {F}
+  exp isa CREF_EXPRESSION && return f(exp.cref)
+  (exp isa ARRAY_EXPRESSION && !isempty(exp.elements)) || return exp
+  local elements::Vector{Expression} = Vector{Expression}(undef, length(exp.elements))
+  for i in eachindex(elements)
+    local e::Expression = _mapCrefScalars(exp.elements[i], f)
+    e isa EVAL_FAILURE && return e
+    elements[i] = e
+  end
+  return makeArray(liftArrayLeft(typeOf(elements[1]), fromInteger(length(elements))), elements;
+                   literal = all(isLiteral, elements))
+end
+
 function splitRecordArrayExp(exp::RECORD_EXPRESSION)::Expression
   return fillType(exp.ty, makeRecord(exp.path, arrayElementType(exp.ty), exp.elements))
 end
@@ -923,12 +1106,20 @@ function evalTypename(ty::ModelicaType, @nospecialize(originExp::Expression), @n
 end
 
 function evalRange(rangeExp::RANGE_EXPRESSION, @nospecialize(target::EvalTarget))::Expression
-  local start_exp::Expression = _evalValue(rangeExp.start, target)
+  local start_exp::Expression = evalExp_impl(rangeExp.start, target)
   start_exp isa EVAL_FAILURE && return start_exp
   local step_exp::Option{Expression} = evalExpOpt(rangeExp.step, target)
   _failedOpt(step_exp) && return EVAL_FAILED
-  local stop_exp::Expression = _evalValue(rangeExp.stop, target)
+  local stop_exp::Expression = evalExp_impl(rangeExp.stop, target)
   stop_exp isa EVAL_FAILURE && return stop_exp
+  #= A bound over enclosing component arrays (`1:nLay`, nLay {3, 2} over the constructions): each element's range.
+     Without its binding information the bound was the array, "evalRangeExp got invalid arguments (1, {3, 2})". =#
+  if !isRange(target) && (propagatedDimCount(start_exp) > 0 || propagatedDimCount(stop_exp) > 0)
+    return _bindingExpMapEval(RANGE_EXPRESSION(rangeExp.ty, start_exp, step_exp, stop_exp),
+                              (r) -> evalRangeExp(r::RANGE_EXPRESSION))
+  end
+  start_exp = getBindingExp(start_exp)
+  stop_exp = getBindingExp(stop_exp)
   if isRange(target)
     local ty::ModelicaType = getRangeType(start_exp, step_exp, stop_exp, arrayElementType(rangeExp.ty),
                                           EvalTarget_getInfo(target))
@@ -2101,7 +2292,7 @@ end
 function evalArrayConstructor(@nospecialize(exp::Expression), iterators::List{<:Tuple{<:InstNode, Expression}})::Expression
   local result::Expression = Base.first(evalExpPartial(exp))
   result isa EVAL_FAILURE && return result
-  return _bindingExpMapEval(result, (expArg) -> evalArrayConstructor2(expArg, iterators))
+  return _mapOverIterations(result, iterators, evalArrayConstructor2)
 end
 
 function evalArrayConstructor2(@nospecialize(exp::Expression), iterators::List{<:Tuple{<:InstNode, Expression}})::Expression
@@ -2156,6 +2347,43 @@ function evalArrayConstructor3(
   return makeArray(liftArrayLeft(ty, fromInteger(length(expV))), expV, literal = true)
 end
 
+#= The loop `f(body, iterators)` of an array constructor or reduction, for each element of the bindings propagated
+   through component arrays in its body (bindingExpMap) and in its ranges: a range that is a value over enclosing
+   component arrays (`for i in 1:nLay`, nLay {3, 2} over the constructions; `for i in layers.nSta`) is each
+   element's own, with the body of the same element. Iterated as it is, such a range gave every element the scalars
+   of them all. A range that reads an iterator is evaluated when its loop starts, as before. =#
+function _mapOverIterations(@nospecialize(body::Expression), iterators::List{<:Tuple{<:InstNode, Expression}},
+                            f::F)::Expression where {F}
+  #= The ranges evaluated once here (the loops then start from their values). =#
+  local propagated::Bool = false
+  local evaluated::List{Tuple{InstNode, Expression}} = nil
+  for (node::InstNode, range::Expression) in iterators
+    local value::Expression = range
+    if !(range isa ARRAY_EXPRESSION && range.literal) && !contains(range, _isIteratorCref)
+      value = evalExp_impl(range, EVALTARGET_IGNORE_ERRORS())
+      value isa EVAL_FAILURE && return value
+      propagated |= value isa BINDING_EXP && propagatedDimCount(value) > 0
+    end
+    evaluated = Cons{Tuple{InstNode, Expression}}((node, value), evaluated)
+  end
+  evaluated = listReverse(evaluated)
+  propagated || return _bindingExpMapEval(body, (@nospecialize(e::Expression),) -> f(e, evaluated))
+  local ranges::List{Expression} = list(r for (_, r) in evaluated)
+  local carrier::Expression = TUPLE_EXPRESSION(TYPE_UNKNOWN(), Cons{Expression}(body, ranges))
+  return _bindingExpMapEval(carrier, (@nospecialize(x::Expression),) -> begin
+    local parts::List{Expression} = (x::TUPLE_EXPRESSION).elements
+    local its::List{Tuple{InstNode, Expression}} = nil
+    local ev::List{Tuple{InstNode, Expression}} = evaluated
+    for r in listRest(parts)
+      its = Cons{Tuple{InstNode, Expression}}((listHead(ev)[1], r), its)
+      ev = listRest(ev)
+    end
+    f(listHead(parts), listReverse(its))::Expression
+  end)
+end
+
+_isIteratorCref(@nospecialize(exp::Expression))::Bool = exp isa CREF_EXPRESSION && isIterator(exp.cref)
+
 function evalReduction(
   fn::MODELICA_FUNCTION,
   @nospecialize(exp::Expression),
@@ -2163,7 +2391,7 @@ function evalReduction(
 )::Expression
   local result::Expression = Base.first(evalExpPartial(exp))
   result isa EVAL_FAILURE && return result
-  return _bindingExpMapEval(result, (e) -> evalReduction2(fn, e, iterators))
+  return _mapOverIterations(result, iterators, (e, its) -> evalReduction2(fn, e, its))
 end
 
 function evalReduction2(

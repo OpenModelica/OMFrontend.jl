@@ -566,7 +566,11 @@ function flattenSimpleComponent(
   end
   if isSome(outerBinding)
     @match SOME(binding) = outerBinding
-    unfix = isUnbound(binding) && var == Variability.PARAMETER
+    #= A structural parameter too: marked so by a use (a condition), yet without a value here when the record's
+       binding did not evaluate (Buildings' ETS heat pump: `peak_internal = getPeak(...)` over parameters whose
+       values are external functions'): omc has the field a parameter with fixed = false; here it was "Parameter
+       ...peak_internal.eta has neither value nor start value". =#
+    unfix = isUnbound(binding) && (var == Variability.PARAMETER || var == Variability.STRUCTURAL_PARAMETER)
   else
     binding = flattenBinding(binding, prefix)
     unfix = false

@@ -180,7 +180,9 @@ function isDeleted(cref::ComponentRef)::Bool
 
    local node::InstNode
    @match cref begin
-     COMPONENT_REF_CREF(node = node, origin = Origin.CREF) => isComponent(node) && isDeleted(component(node))
+     #= A part of the cref too (omc): `fanSupBlo.bus.V_flow`, fanSupBlo removed by its condition. =#
+     COMPONENT_REF_CREF(node = node, origin = Origin.CREF) =>
+       (isComponent(node) && isDeleted(component(node))) || isDeleted(cref.restCref)
 
      _ => false
    end

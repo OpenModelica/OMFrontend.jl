@@ -552,10 +552,18 @@ function refEqual(node1::InstNode, node2::InstNode)
   refEqualIs
 end
 
+"""
+    addIterator(iterator, scope)
+
+A scope inside the implicit scope `scope` with `iterator` before that scope's locals. The locals are copied: `scope`
+keeps its own (omc conses onto an immutable list). Adding in place gave an enclosing for-loop the iterators of the
+loops and array constructors inside it, for the statements after them: `for k loop for i loop ... end for; i := N;
+end for` with a variable `i` was "Assignment to iterator 'i'".
+"""
 function addIterator(iterator::InstNode, scope::InstNode)
   scope = begin
     @match scope begin
-      IMPLICIT_SCOPE(__) => IMPLICIT_SCOPE(scope, pushfirst!(scope.locals, iterator))
+      IMPLICIT_SCOPE(__) => IMPLICIT_SCOPE(scope, pushfirst!(copy(scope.locals), iterator))
     end
   end
   scope

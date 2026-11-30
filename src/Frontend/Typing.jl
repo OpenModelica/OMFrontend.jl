@@ -536,7 +536,7 @@ function typeComponentNode(inComponent::InstNode, origin::ORIGIN_Type)::Tuple{In
       end
     end
     if doChildren
-      typeComponentChildren!(node, origin)
+      _removedByCondition!(node, c, origin) || typeComponentChildren!(node, origin)
     end
   else
     (node, ty) = typeComponentNode2(inComponent, node, c, origin)
@@ -581,6 +581,53 @@ function _componentTypeOnly(inComponent::InstNode, origin::ORIGIN_Type)::Modelic
   return liftArrayLeftList(ty, arrayList(c.dimensions))
 end
 
+"""
+Whether the condition of the component of `node` (just typed, from the untyped `c`) removes it: false, for every element
+of an array of components. The typed component then holds the evaluated condition, so it is deleted for the passes after
+this one (`isDeleted`), and its children are not typed (omc typeComponent: the condition evaluated, `is_deleted`). Inside
+a component that is not there, bindings fit no size: Buildings' rooms have `bouConExt(nCon = nConExt, conPar = datConExt)
+if haveConExt` with `datConExt[max(1, nConExt)]`, without exterior constructions `conPar[0]` bound to one record ("Type
+mismatch in binding conPar = ..., expected array dimensions [0], got [1]"). A condition that does not evaluate here
+removes nothing: the flattening decides (`isDeletedComponent`).
+"""
+function _removedByCondition!(node::InstNode, c::Component, origin::ORIGIN_Type)::Bool
+  isBound(c.condition) || return false
+  local condition::Binding
+  local value::Expression
+  ErrorExt.setCheckpoint("NFTyping._removedByCondition!")
+  try
+    condition = typeComponentCondition(c.condition, origin)
+    value = stripBindingInfo(evalExpChecked(getTypedExp(condition))[2])
+  catch err
+    ErrorExt.rollBack("NFTyping._removedByCondition!")
+    (err isa MetaModelica.MetaModelicaException || err isa MetaModelica.ImmutableListException) || rethrow()
+    return false
+  end
+  ErrorExt.rollBack("NFTyping._removedByCondition!")
+  arrayAllEqual(value) && (value = arrayFirstScalar(value))
+  (value isa BOOLEAN_EXPRESSION && !value.value) || return false
+  local evaluated::Binding = setTypedExp(value, condition)
+  local install = () -> begin
+    local typed::Component = component(node)
+    @assign typed.condition = evaluated
+    updateComponent!(typed, node)
+  end
+  _parallelTypingActive() ? _withClaim(install, _refId(node)) : install()
+  return true
+end
+
+"""Whether `exp` names a component its condition removes (`isDeleted`), or one inside such a component."""
+function _connectorRemoved(@nospecialize(exp::Expression))::Bool
+  exp isa CREF_EXPRESSION || return false
+  local cref::ComponentRef = exp.cref
+  while isvariant(cref, COMPONENT_REF_CREF)
+    local n::InstNode = node(cref)
+    (isComponent(n) && isDeleted(component(n))) && return true
+    cref = cref.restCref
+  end
+  return false
+end
+
 function typeComponentChildren!(node::InstNode, origin::ORIGIN_Type)::Nothing
   local c = component(node)
   local classInst = typeComponents(c.classInst, origin)
@@ -611,8 +658,8 @@ function typeComponentNode2(
       #=  An untyped component, type it. =#
       UNTYPED_COMPONENT(__) => begin
         ty = typeComponentPayload!(inComponent, node, c, origin)
-        #=  Type the component's children. =#
-        typeComponentChildren!(node, origin)
+        #=  Type the component's children, unless its condition removes it. =#
+        _removedByCondition!(node, c, origin) || typeComponentChildren!(node, origin)
         ty
       end
       #=  A component that has already been typed, skip it. =#
@@ -1653,7 +1700,7 @@ function typeExpDim(
      e = getBindingExp(exp)
      (dim, error) = begin
       @match e begin
-        ARRAY_EXPRESSION(ty = TYPE_UNKNOWN(__)) => typeArrayDim(e, dimIndex)
+        ARRAY_EXPRESSION(ty = TYPE_UNKNOWN(__)) => typeArrayDim(e, dimIndex, origin, info)
 
         CREF_EXPRESSION(__) => typeCrefDim(e.cref, dimIndex, origin, info)
 
@@ -1681,6 +1728,8 @@ end
 function typeArrayDim(
   @nospecialize(arrayExp::Expression),
   dimIndex::Int,
+  origin::ORIGIN_Type,
+  info::SourceInfo,
 )::Tuple{Dimension, TypingError}
   local error::TypingError
   local dim::Dimension
@@ -1691,7 +1740,7 @@ function typeArrayDim(
      error =
       OUT_OF_BOUNDS(dimensionCount(arrayExp))
   else
-     (dim, error) = typeArrayDim2(arrayExp, dimIndex)
+     (dim, error) = typeArrayDim2(arrayExp, dimIndex, origin, info)
   end
   return (dim, error)
 end
@@ -1699,6 +1748,8 @@ end
 function typeArrayDim2(
   @nospecialize(arrayExp::Expression),
   dimIndex::Int,
+  origin::ORIGIN_Type,
+  info::SourceInfo,
   dimCount::Int = 0,
 )::Tuple{Dimension, TypingError}
   local error::TypingError
@@ -1708,11 +1759,20 @@ function typeArrayDim2(
     @match (arrayExp, dimIndex) begin
       (ARRAY_EXPRESSION(__), 1) => (fromExpList(arrayExp.elements), NO_ERROR())
 
-      (ARRAY_EXPRESSION(__), _) => typeArrayDim2(arrayExp.elements[1], dimIndex - 1, dimCount + 1)
+      #= Modelica arrays are non-ragged and only the last dimension of an array
+         expression can be empty, so just traverse into the first element. =#
+      (ARRAY_EXPRESSION(__), _) where {!isempty(arrayExp.elements)} =>
+        typeArrayDim2(arrayExp.elements[1], dimIndex - 1, origin, info, dimCount + 1)
+
+      #= An element that is no array literal (`bui[2](Q = {Q1, Q2})` with `Real Q[:, :]`: Q's first dimension is
+         Q1's): its own dimension. omc has the modifier subscripted by the element (a split index) and types that;
+         here the array is asked: "Dimension 1 of Q could not be deduced from the component's binding equation". =#
+      (_, _) where {dimCount > 0 && !(arrayExp isa ARRAY_EXPRESSION)} => begin
+        local (element_dim::Dimension, _, element_error::TypingError) = typeExpDim(arrayExp, dimIndex, origin, info)
+        (element_dim, element_error)
+      end
 
       _ => begin
-        #= Modelica arrays are non-ragged and only the last dimension of an array
-           expression can be empty, so just traverse into the first element. =#
          dim = DIMENSION_UNKNOWN()
          error = OUT_OF_BOUNDS(dimCount)
         (dim, error)
@@ -2643,9 +2703,15 @@ end
     )
     fail()
   end
+  #= In a function only a constant condition selects a branch here. A structural parameter there can be one the
+     function's inputs give (a protected `parameter Integer n = size(r.v, 1)` used as a subscript marks `n`, and with
+     it the input's field `r.v`, structural): it has no value before the call. `if max(r.v) < 1e-6 then ... else ...`
+     was "Constant r.v is used without having been given a value" (Buildings 13.0.0, Fluid.Movers getPeak: 128 of
+     its examples). Branches that do not match still select by the condition below. =#
+  local selects::Bool = flagSet(origin, ORIGIN_FUNCTION) ? cond_var == Variability.CONSTANT :
+                        cond_var <= Variability.STRUCTURAL_PARAMETER
   local selected::Union{Nothing, Bool} =
-    cond_var <= Variability.STRUCTURAL_PARAMETER && !contains(cond, isNonConstantIfCondition) ?
-    selectedBranch(cond, origin, info) : nothing
+    selects && !contains(cond, isNonConstantIfCondition) ? selectedBranch(cond, origin, info) : nothing
   if selected !== nothing
     (ifExp, ty, var) = typeExp(selected ? tb : fb, next_origin, info)
   else
@@ -2714,9 +2780,26 @@ lay.stateAtSurface_b then 2 else 1`: each element its own): the if-expression st
 when typing), evaluated for each element (a ragged dimension, `flattenRaggedDimension`).
 """
 function selectedBranch(@nospecialize(condExp::Expression), origin::ORIGIN_Type, info::SourceInfo)::Union{Nothing, Bool}
-  local values::Expression = stripBindingInfo(evalExp(condExp, EVALTARGET_GENERIC(info)))
-  (values isa ARRAY_EXPRESSION && !arrayAllEqual(values)) && return nothing
-  return evaluateCondition(condExp, origin, info)
+  #= A condition that does not evaluate selects no branch either, the messages of the attempt dropped: a parameter
+     whose value is an external function's (a table lookup, a file's peak load: Buildings' ETS heat pump data,
+     `r_N(start = if abs(m_flow_nominal) > 1E-8 then ...)`, "Constant ets.datHeaPum.mEva_flow_nominal is used
+     without having been given a value"). Evaluated once (it was evaluated here and in evaluateCondition). =#
+  ErrorExt.setCheckpoint("NFTyping.selectedBranch")
+  #= In a dimension the condition is evaluated as for one (see Ceval.evalComponentBinding2). =#
+  local target::EvalTarget = flagSet(origin, ORIGIN_DIMENSION) ?
+    EVALTARGET_DIMENSION(EMPTY_NODE(), 0, condExp, info) : EVALTARGET_GENERIC(info)
+  local (ok::Bool, value::Expression) = evalExpChecked(condExp, target)
+  if !ok
+    ErrorExt.rollBack("NFTyping.selectedBranch")
+    return nothing
+  end
+  ErrorExt.delCheckpoint("NFTyping.selectedBranch")
+  value = stripBindingInfo(value)
+  if value isa ARRAY_EXPRESSION
+    arrayAllEqual(value) || return nothing
+    value = arrayFirstScalar(value)
+  end
+  return value isa BOOLEAN_EXPRESSION ? value.value : nothing
 end
 
 function evaluateCondition(
@@ -3103,6 +3186,8 @@ function typeComponentSections(c::InstNode, origin::ORIGIN_Type)::InstNode
   comp = component(node)
   #= An outer left uninstantiated, its inner encloses it (instComponent): no sections of its own. =#
   isDefinition(comp) && isvariant(c, INNER_OUTER_NODE) && return c
+  #= Removed by its condition (`_removedByCondition!`): its children are not typed, no sections. =#
+  isDeleted(comp) && return c
   @match comp begin
     TYPED_COMPONENT(__) => begin
       local classInst = typeClassSections(comp.classInst, origin)
@@ -3304,7 +3389,10 @@ end
   if !(isExpandableConnector(arrayElementType(lhs_ty)) || isExpandableConnector(arrayElementType(rhs_ty)))
     (lhs, rhs, _, mk) =
        matchExpressions(lhs, lhs_ty, rhs, rhs_ty, true#=allowUnknown = true=#)
-    if isIncompatibleMatch(mk)
+    #= Not an error where a connector is removed by a condition (omc typeConnect: a deleted connector is not matched):
+       the connection goes with it. Buildings' rooms: `connect(irRadExc.conSurBou, surf_surBou)`, `surf_surBou[nSurBou]
+       if haveSurBou` against `conSurBou[max(1, nSurBou)]`. =#
+    if isIncompatibleMatch(mk) && !(_connectorRemoved(lhs) || _connectorRemoved(rhs))
       Error.addSourceMessage(
         Error.INVALID_CONNECTOR_VARIABLE,
         list(

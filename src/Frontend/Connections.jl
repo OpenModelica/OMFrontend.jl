@@ -155,8 +155,16 @@ function collect(flatModel::FLAT_MODEL)::Tuple{FLAT_MODEL, CONNECTIONS}
             isInDeletedElement(lhs) ||
             isInDeletedElement(rhs)
           )
-            cl1 = makeConnectors(lhs, ty1, source)
-            cl2 = makeConnectors(rhs, ty2, source)
+            if isName(node(lhs)) || isName(node(rhs))
+              #= An element not declared in its expandable connector cannot be expanded here: both sides are
+                 kept whole (omc makeConnections) and get their elements when the connector is augmented.
+                 Expanded, `connect(src.y, bus.a)` with src[2] was two connectors against one. =#
+              cl1 = list(fromCref(lhs, ty1, source))
+              cl2 = list(fromCref(rhs, ty2, source))
+            else
+              cl1 = makeConnectors(lhs, ty1, source)
+              cl2 = makeConnectors(rhs, ty2, source)
+            end
             for c1 in cl1
               @match Cons{CONNECTOR}(c2, cl2) = cl2
               conns = addConnection(CONNECTION(c1, c2), conns)
@@ -169,7 +177,10 @@ function collect(flatModel::FLAT_MODEL)::Tuple{FLAT_MODEL, CONNECTIONS}
       end
     end
   end
-  if !listEmpty(conns.connections)
+  #= Also where every connect names a deleted component (no connection left): they go all the same. Left in, the only
+     connect of a model, `connect(sub.c, c)` with `sub` removed by its condition, was "'sub.c' refers to a component
+     with a false condition" (checkDeletedVarRefs). =#
+  if !listEmpty(conns.connections) || length(eql) != length(flatModel.equations)
     @assign flatModel.equations = eql
   end
   return (flatModel, conns)

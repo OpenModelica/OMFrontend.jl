@@ -259,15 +259,19 @@ function addUndeclaredConnectorToSets(
   end
   #= Create a parent connector for the undeclared connector, i.e. the expandable
      connector it should be added to. The type here is wrong, but it doesn't matter. =#
-  ec = CONNECTOR(
-    rest(c.name),
-    c.ty,
-    c.face,
-    ConnectorType.EXPANDABLE,
-    c.source,
-  )
-  #= Add a connection between the undeclared connector and the expandable connector. =#
-  csets = addConnectionToSets(c, ec, csets)
+  #= An array of expandable connectors named whole (`busTer.TAirSupSet` with busTer[2]): each of its elements, the
+     connectors that connections to one of them name (`connect(busTer[1], box.bus)`). =#
+  for connector_name in _expandArrayParts(_withNodeTypes(rest(c.name)))
+    ec = CONNECTOR(
+      connector_name,
+      c.ty,
+      c.face,
+      ConnectorType.EXPANDABLE,
+      c.source,
+    )
+    #= Add a connection between the undeclared connector and the expandable connector. =#
+    csets = addConnectionToSets(c, ec, csets)
+  end
   return (conn, csets)
 end
 
@@ -311,11 +315,17 @@ function makeVirtualConnector(
     node(rest(virtual_cref)),
     nodeV,
   )
+  #= The element's own type: the other side's without the dimensions of the expandable connector itself
+     (`connect(src.y, bus.a)` with bus[2] and src[2]: each bus has a scalar `a`; with a scalar bus `a` is Real[2]). =#
+  local connector_cref::ComponentRef = _withNodeTypes(rest(virtual_cref))
+  local connector_dims::Int = _unsubscriptedDimensionCount(connector_cref)
+  local element_ty::ModelicaType =
+    0 < connector_dims <= dimensionCount(ty) ? unliftArrayN(connector_dims, ty) : ty
   virtual_cref = prefixCref(
     nodeV,
-    ty,
+    element_ty,
     nil,
-    rest(virtual_cref),
+    connector_cref,
   )
   #=  TODO: This needs more work, the new connector might be a complex connector.  =#
   newConnector = CONNECTOR(
@@ -326,6 +336,29 @@ function makeVirtualConnector(
     virtualConnector.source,
   )
   return newConnector
+end
+
+#= A cref with the types of its nodes where its parts have none: the prefix of an element not declared in its
+   expandable connector is not typed (`bus` in `bus.a`: unknown), and its dimensions say how many `a` there are.
+   A part with subscripts (`bus[i]`, not typed either) is one element and stays as it is. =#
+function _withNodeTypes(cref::ComponentRef)::ComponentRef
+  isvariant(cref, COMPONENT_REF_CREF) || return cref
+  local rest_cref::ComponentRef = _withNodeTypes(cref.restCref)
+  local ty::ModelicaType =
+    isUnknown(cref.ty) && listEmpty(cref.subscripts) && isComponent(cref.node) ? getType(cref.node) : cref.ty
+  (referenceEq(rest_cref, cref.restCref) && referenceEq(ty, cref.ty)) && return cref
+  return COMPONENT_REF_CREF(cref.node, cref.subscripts, ty, cref.origin, rest_cref)
+end
+
+#= The dimensions a cref's parts have no subscripts for (a part's subscripts here are indices: `bus[i].a`). =#
+function _unsubscriptedDimensionCount(cref::ComponentRef)::Int
+  local count::Int = 0
+  local cr::ComponentRef = cref
+  while isvariant(cr, COMPONENT_REF_CREF)
+    count += max(0, dimensionCount(cr.ty) - listLength(cr.subscripts))
+    cr = cr.restCref
+  end
+  return count
 end
 
 function elaborateExpandableSet(
@@ -413,9 +446,12 @@ function augmentExpandableConnector(
     comp_node = lookupElementNode(name(nodeElem), cls_tree)
     if isEmpty(comp_node)
       nodes = _cons(nodeElem, nodes)
-      ty = c.ty
-      elem_name = prefixCref(nodeElem, ty, nil, exp_name)
-      vars = createVirtualVariables(elem_name, ty, c.source, vars)
+      #= The element's own type (makeVirtualConnector), one variable for each element of an array of expandable
+         connectors named whole (bus[1].a, bus[2].a). =#
+      ty = isvariant(elem_name, COMPONENT_REF_CREF) ? elem_name.ty : c.ty
+      for connector_name in _expandArrayParts(exp_name)
+        vars = createVirtualVariables(prefixCref(nodeElem, ty, nil, connector_name), ty, c.source, vars)
+      end
     else
       comp_node = lookupElementNode(name(nodeElem), cls_tree)
       comp_node = resolveInner(comp_node)
@@ -477,7 +513,23 @@ function updateUndeclaredConnection(
   conn::CONNECTION,
   conns::List{<:CONNECTION},
 )::List{CONNECTION}
-
+  #= A connection of arrays, kept whole when the connections were collected (Connections.collect): one connection
+     for each scalar pair, now that the element exists (omc: Connections.scalarize after the elaboration). =#
+  local c1::CONNECTOR = conn.lhs
+  local c2::CONNECTOR = conn.rhs
+  if isArray(c1.ty) || isArray(c2.ty)
+    local names1::Vector{ComponentRef} = _expandArrayParts(c1.name)
+    local names2::Vector{ComponentRef} = _expandArrayParts(c2.name)
+    if length(names1) == length(names2)
+      local ty1::ModelicaType = arrayElementType(c1.ty)
+      local ty2::ModelicaType = arrayElementType(c2.ty)
+      for i in length(names1):-1:1
+        conns = _cons(CONNECTION(CONNECTOR(names1[i], ty1, c1.face, c1.cty, c1.source),
+                                 CONNECTOR(names2[i], ty2, c2.face, c2.cty, c2.source)), conns)
+      end
+      return conns
+    end
+  end
   conns = _cons(conn, conns)
   return conns
 end

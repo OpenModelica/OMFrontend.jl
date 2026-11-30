@@ -87,22 +87,53 @@ function mostPropagatedSubExp(@nospecialize(exp::Expression))
   (mp.exp, mp.count)
 end
 
-function bindingExpMap4(@nospecialize(exp::Expression), subs::List{<:Subscript}) ::Expression
+function bindingExpMap4(@nospecialize(exp::Expression), subs::List{<:Subscript}, parents::List{InstNode}) ::Expression
   local prop_count::Int
   local prop_subs::List{Subscript}
   @match exp begin
     BINDING_EXP(__)  => begin
       prop_count = propagatedDimCount(exp)
-      prop_subs = ListUtil.lastN(subs, prop_count)
+      prop_subs = propagatedSubscripts(exp, subs, prop_count, parents)
       applySubscripts(prop_subs, exp.exp)
     end
     _ => exp
   end
 end
 
-function bindingExpMap3(@nospecialize(exp::Expression), evalFunc::EvalFunc, subs::List{<:Subscript})
+"""
+The `count` subscripts of `subs` (those of the most propagated binding, whose parents are `parents`) that a binding
+propagated through fewer dimensions takes: those of the component arrays it is propagated through. They are the
+innermost (the last, omc's bindingExpMap4) unless it is a value over an enclosing array only (Ceval's
+_overEnclosingElements: `nLay` over the constructions, {4, 3}, inside a binding over constructions and layers took
+the layer's index).
+"""
+function propagatedSubscripts(exp::BINDING_EXP, subs::List{<:Subscript}, count::Int,
+                              parents::List{InstNode})::List{Subscript}
+  local n::Int = listLength(subs)
+  count == n && return subs
+  (count == 0 || count > n || listEmpty(parents) || listEmpty(exp.parents)) && return ListUtil.lastN(subs, count)
+  local own::List{InstNode} = listRest(exp.parents)
+  local subsV::Vector{Subscript} = listArray(subs)
+  local taken::Vector{Subscript} = Subscript[]
+  local pos::Int = n
+  #= The parents innermost first, the subscripts outermost first. =#
+  for p in listRest(parents)
+    local d::Int = dimensionCount(getType(p))
+    d == 0 && continue
+    pos - d >= 0 || return ListUtil.lastN(subs, count)
+    if any(q -> refEqual(q, p), own)
+      prepend!(taken, view(subsV, pos - d + 1:pos))
+    end
+    pos -= d
+  end
+  (pos == 0 && length(taken) == count) || return ListUtil.lastN(subs, count)
+  return arrayList(taken)
+end
+
+function bindingExpMap3(@nospecialize(exp::Expression), evalFunc::EvalFunc, subs::List{<:Subscript},
+                        parents::List{InstNode})
   local result::Expression
-   result = map(exp, (@nospecialize(x::Expression),) -> bindingExpMap4(x, subs)) #TODO?
+   result = map(exp, (@nospecialize(x::Expression),) -> bindingExpMap4(x, subs, parents)) #TODO?
    result = evalFunc(result)
   result
 end
@@ -115,12 +146,52 @@ function bindingExpMap2(@nospecialize(exp::Expression), evalFunc::EvalFunc, most
   local parents::List{InstNode}
   local is_each::Bool
   @match BINDING_EXP(exp = e, expType = exp_ty, parents = parents, isEach = is_each) = mostPropagatedExp
-  dims = ListUtil.firstN(arrayDims(exp_ty), mostPropagatedCount, Dimension)
-  func = @closure (x, y) -> bindingExpMap3(x, evalFunc, y)
-  result = vectorize(exp, dims, func)
+  func = @closure (x, y) -> bindingExpMap3(x, evalFunc, y, parents)
+  #= An evaluated value's own elements give the sizes: the elements of enclosing component arrays can differ in
+     size (constructions with 3 and 2 layers, {{6, 1, 1}, {1, 1}}), which the type's dimensions do not say. =#
+  local value::Expression = stripBindingInfo(e)
+  if nestsArrays(value, mostPropagatedCount)
+    result = vectorizeByValue(exp, value, mostPropagatedCount, func, nil)
+  else
+    dims = ListUtil.firstN(arrayDims(exp_ty), mostPropagatedCount, Dimension)
+    result = vectorize(exp, dims, func)
+  end
   (exp_ty, bind_ty) = bindingExpType(result, mostPropagatedCount)
   result = BINDING_EXP(result, exp_ty, bind_ty, parents, is_each)
   result
+end
+
+"""Whether a dimension of `ty` is an expression not evaluated to a size (a ragged dimension, `size(layers.material, 1)`)."""
+function hasDimensionExp(@nospecialize(ty::ModelicaType))::Bool
+  isArray(ty) || return false
+  for d in arrayDims(ty)
+    isvariant(d, DIMENSION_EXP) && !isLiteral(d.exp) && return true
+  end
+  return false
+end
+
+"""Whether `value` is array literals nested `count` deep, none of them empty."""
+function nestsArrays(@nospecialize(value::Expression), count::Int)::Bool
+  count == 0 && return true
+  (value isa ARRAY_EXPRESSION && !isempty(value.elements)) || return false
+  count == 1 && return true
+  for el in value.elements
+    nestsArrays(el, count - 1) || return false
+  end
+  return true
+end
+
+"""`vectorize` over the first `count` dimensions of `value`, each array's own length (see bindingExpMap2)."""
+function vectorizeByValue(@nospecialize(exp::Expression), @nospecialize(value::Expression), count::Int, func::FuncT,
+                          accumSubs::List{<:Subscript})::Expression
+  count == 0 && return func(exp, listReverse(accumSubs))
+  local elements::Vector{Expression} = (value::ARRAY_EXPRESSION).elements
+  local expl::Vector{Expression} = Vector{Expression}(undef, length(elements))
+  for i in eachindex(elements)
+    expl[i] = vectorizeByValue(exp, elements[i], count - 1, func,
+                               Cons{Subscript}(SUBSCRIPT_INDEX(INTEGER_EXPRESSION(i)), accumSubs))
+  end
+  return makeArray(liftArrayLeft(typeOf(expl[1]), fromInteger(length(expl))), expl)
 end
 
 """Calls the given function on each element of a binding expression."""
@@ -416,6 +487,16 @@ function recordElement(elementName::String, @nospecialize(recordExp::Expression)
            later), the array of records is literal. Buildings ElectricChillerParallel:
            fill(perCHWPum, numChi)'s pressure.V_flow stayed mCHW_flow_nominal/1000*{...} in sum(). =#
         makeArray(ty, expV; literal = recordExp.literal && all(isLiteral, expV))
+      end
+
+      #= A binding of sizes not known yet, not evaluated (`lay[nLay](material = {layers.material[i] for i in
+         1:size(layers.material, 1)})` in an array of constructions): the field of the expression it holds; its
+         elements cannot be counted to take each one's ("got invalid range size(layers.material, 1)"). =#
+      BINDING_EXP(__) where {!recordExp.isEach && hasDimensionExp(recordExp.expType) &&
+                             !(stripBindingInfo(recordExp.exp) isa ARRAY_EXPRESSION)} => begin
+        outExp = recordElement(elementName, recordExp.exp)
+        BINDING_EXP(outExp, typeOf(outExp), lookupRecordFieldType(elementName, recordExp.bindingType),
+                    recordExp.parents, recordExp.isEach)
       end
 
       BINDING_EXP(__)  => begin
