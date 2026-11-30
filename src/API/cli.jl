@@ -72,14 +72,16 @@ end
 @inline _stderrPrint(msg::String)::Nothing   = _writeFD(_STDERR_FD, msg)
 @inline _stderrPrintln(msg::String)::Nothing = (_writeFD(_STDERR_FD, msg); _writeFD(_STDERR_FD, "\n"))
 
-# Read the package version from Project.toml at module load. @__DIR__ is
+# Read the package version from Project.toml when the package precompiles. @__DIR__ is
 # baked at compile time, so this works in both regular and juliac binaries
 # without calling Base.find_package (whose Project.toml-parsing path is
-# itself unresolvable under --trim=safe).
+# itself unresolvable under --trim=safe). Project.toml is a dependency of the
+# precompile cache: a changed version line recompiles the package.
 const _PACKAGE_VERSION = let
     pfile = joinpath(@__DIR__, "..", "..", "Project.toml")
     ver = "unknown"
     if isfile(pfile)
+        include_dependency(pfile)
         for line in eachline(pfile)
             m = match(r"^version\s*=\s*\"([^\"]+)\"", line)
             if m !== nothing
