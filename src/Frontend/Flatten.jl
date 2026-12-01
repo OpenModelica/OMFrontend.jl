@@ -1173,9 +1173,23 @@ end
     isVectorizedWhole(cref, prefix)
 
 Whether `cref`, in an equation of the component array `prefix`, is an array once the component array is vectorized
-and may stand in an array equality as it is: inside the component (`isBelow`) and without subscripts of its own.
+and may stand in an array equality as it is: inside the component (`isBelow`), without subscripts of its own, and a
+component at every level below `prefix`. A constant of a package local to the component (`res.Medium.h_default` of
+`replaceable package Medium`) is one value, not one per element: `res.port_a.h_outflow = res.Medium.h_default` as an
+array equality became `Real[10] = 45300.945` (Buildings' PartialResistance with `each allowFlowReversal = false`).
 """
-isVectorizedWhole(cref::ComponentRef, prefix::ComponentRef)::Bool = !hasSubscripts(cref) && isBelow(cref, prefix)
+isVectorizedWhole(cref::ComponentRef, prefix::ComponentRef)::Bool =
+  !hasSubscripts(cref) && isBelow(cref, prefix) && _componentsDownTo(cref, prefix)
+
+"Whether each part of `cref` above `prefix` (`isBelow`) names a component, not a class (a package)."
+function _componentsDownTo(cref::ComponentRef, prefix::ComponentRef)::Bool
+  local cr::ComponentRef = cref
+  while isvariant(cr, COMPONENT_REF_CREF) && !isEqual(cr, prefix)
+    isComponent(cr.node) || return false
+    cr = cr.restCref
+  end
+  return true
+end
 
 """
     vectorizationIndex(iterator)

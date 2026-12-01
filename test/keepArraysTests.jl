@@ -89,3 +89,26 @@ end
   @test occursin("res[\$i1].y = res[\$i1].dp / sqrt(res[\$i1].dp_nominal_pos)", flat)
   @test !occursin("sqrt({", flat)
 end
+
+@testset "A constant of a package local to a component array: one value, not an array" begin
+  #= `x = P.c` in `C c[3]` with `replaceable package P`: a for-equation, not the array equality `c.x = 2.0` of a
+     Real[3] and a Real (Buildings' PartialResistance `port_a.h_outflow = Medium.h_default`, isVectorizedWhole) =#
+  local program = OMFrontend.OpenModelicaParser.parseString("""
+    package LocalPackageConstant
+      package Pk
+        constant Real c = 2;
+      end Pk;
+      model C
+        replaceable package P = Pk;
+        Real x;
+      equation
+        x = P.c;
+      end C;
+      model M
+        C c[3];
+      end M;
+    end LocalPackageConstant;
+    """)
+  local (fm, _) = OMFrontend.instantiateSCodeToFM("LocalPackageConstant.M", OMFrontend.translateToSCode(program); scalarize = false)
+  @test occursin("c[\$i1].x = 2.0", OMFrontend.toString(fm))
+end
