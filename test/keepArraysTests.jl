@@ -112,3 +112,27 @@ end
   local (fm, _) = OMFrontend.instantiateSCodeToFM("LocalPackageConstant.M", OMFrontend.translateToSCode(program); scalarize = false)
   @test occursin("c[\$i1].x = 2.0", OMFrontend.toString(fm))
 end
+
+@testset "A field bound by an each modifier read in its class: the reference kept" begin
+  #= `y = k` in `C c[2](each final k = b)`, b evaluated: k's value is the binding's one value, the reference the
+     field over both elements; `c.y = true` was an array equal to a scalar (NFEvalConstants; Buildings'
+     PlaceholderLogical `phHeaCoo[nEqu](each final u_internal = have_heaWat)`, MinimumFlow ControllerDualMode) =#
+  local program = OMFrontend.OpenModelicaParser.parseString("""
+    package EachFieldReference
+      model C
+        parameter Boolean k;
+        Boolean y;
+      equation
+        y = k;
+      end C;
+      model M
+        parameter Boolean b = true annotation(Evaluate = true);
+        C c[2](each final k = b);
+      end M;
+    end EachFieldReference;
+    """)
+  local (fm, _) = OMFrontend.instantiateSCodeToFM("EachFieldReference.M", OMFrontend.translateToSCode(program); scalarize = false)
+  local flat = OMFrontend.toString(fm)
+  @test occursin("c.y = c.k", flat)
+  @test !occursin("c.y = true", flat)
+end
