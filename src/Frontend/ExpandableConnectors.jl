@@ -321,6 +321,14 @@ function makeVirtualConnector(
   local connector_dims::Int = _unsubscriptedDimensionCount(connector_cref)
   local element_ty::ModelicaType =
     0 < connector_dims <= dimensionCount(ty) ? unliftArrayN(connector_dims, ty) : ty
+  #= The node its own component of the element's type (omc: Component.setType). The clone is the other side's node,
+     `u` of `connect(bus.m, ex.u[1])` (Real[2]), and shares its component: the connections of the bus to another bus
+     were made of Real[2] elements, `bus.m[1] = a.bus.m[1]` of a scalar `a.bus.m` (Buildings' reversible chillers,
+     `connect(sigBus.mEvaMea_flow, extBusSig[5].u[1])`). =#
+  if isvariant(nodeV, COMPONENT_NODE)
+    nodeV = COMPONENT_NODE(nodeV.name, nodeV.visibility, setType(element_ty, component(nodeV)), nodeV.parent,
+                           nodeV.nodeType)
+  end
   virtual_cref = prefixCref(
     nodeV,
     element_ty,

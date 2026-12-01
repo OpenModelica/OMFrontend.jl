@@ -33,6 +33,9 @@ Patterns of other libraries (Buildings 13.0.0) that the frontend did not take, o
   then each bus its own scalar `a` (ExpandableConnectors.makeVirtualConnector, updateUndeclaredConnection); the
   elements reach a bus connected to one of them (`connect(bus[1], b1)`). A MatchFailure before (the Templates'
   `busTer[nVAV]`).
+  ElementOfVector: an element of a vector connected to an element not declared in the bus, `connect(bus.m,
+  ex.u[1])`, is a scalar in the bus (makeVirtualConnector: the node of `u` its type); the connection to another bus
+  was `bus.m[1] = a.bus.m[1]` (the reversible chillers' `connect(sigBus.mEvaMea_flow, extBusSig[5].u[1])`).
 - RecordArray: the value of an array of records without a binding of its own is one record per element, of that
   element's fields (Ceval.makeComponentBinding); every element had the fields' whole arrays, "got non-record
   binding" for a record field and an array bound to a scalar field (the rooms' `air(datConPar = datConPar)`).
@@ -282,6 +285,27 @@ package LibraryPatterns
       connect(bus[1], b1);
       connect(b1.a, snk.u);
     end M;
+
+    block Extractor
+      RealInput u[2];
+    end Extractor;
+
+    model Inner
+      Bus bus;
+      Extractor ex;
+    equation
+      connect(bus.m, ex.u[1]);
+      ex.u[2] = 1;
+    end Inner;
+
+    model ElementOfVector
+      Bus bus;
+      Inner a;
+      Src src;
+    equation
+      connect(bus, a.bus);
+      connect(src.y, bus.m);
+    end ElementOfVector;
   end BusArrays;
 
   package RecordArray
@@ -338,6 +362,8 @@ end LibraryPatterns;
   local buses::String = flat("BusArrays.M")[1]
   @test occursin("'src[2].y' = 'bus[2].a'", buses) && occursin("'bus[1].a' = 'b1.a'", buses) &&
         occursin("'bus[1].a' = 'snk.u'", buses)
+  local element::String = flat("BusArrays.ElementOfVector")[1]
+  @test occursin("'bus.m' = 'a.bus.m'", element) && !occursin("'bus.m[1]'", element)
   local records::String = flat("RecordArray.M")[1]
   @test occursin("'air.dat[2]' = 'LibraryPatterns.RecordArray.Construction'(20.0)", records) &&
         occursin("'air.dat[3]'.lay = 'LibraryPatterns.RecordArray.Layer'(3.0)", records)
