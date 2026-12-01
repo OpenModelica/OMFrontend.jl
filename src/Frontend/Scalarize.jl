@@ -420,10 +420,23 @@ function scalarizeVariable(var::VARIABLE, vars::Vector{VARIABLE})
       end
       ty = arrayElementType(ty)
       (ty_attr_names, ty_attr_iters) = scalarizeTypeAttributes(ty_attr)
+      #= the attributes as given: an element's value of one that does not expand (`nextTypeAttributes`) =#
+      local whole_attr::Vector{Tuple{String, Binding}} = ty_attr
       #= Addition by me //John =#
       if isBound(binding)
-        binding_iter = fromExpToExpressionIterator(expandComplexCref(getTypedExp(binding)))
+        local whole_exp::Expression = expandComplexCref(getTypedExp(binding))
+        binding_iter = fromExpToExpressionIterator(whole_exp)
         bind_var = variability(binding)
+        if binding_iter isa EXPRESSION_NONE_ITERATOR
+          #= A binding that does not expand (`m[nSta] = fill(material.x / nSta, nSta)` of a ragged array of
+             components, `_flattenRaggedArray`, its size a parameter not folded there): each element the binding at
+             its subscripts. Nothing was written before: the variable was dropped without a message. =#
+          for cr in crefs
+            push!(vars, VARIABLE(cr, ty, FLAT_BINDING(simplify(applySubscripts(cr.subscripts, whole_exp)), bind_var),
+                                 vis, attr, nextTypeAttributes(ty_attr_names, ty_attr_iters, whole_attr, cr), cmt, info))
+          end
+          return vars
+        end
         #= Some other checks in omc currently... =#
         for cr in crefs
           #@info "Looping..."
@@ -431,7 +444,7 @@ function scalarizeVariable(var::VARIABLE, vars::Vector{VARIABLE})
             #@info "Had next"
             (binding_iter, exp) = next(binding_iter)
             binding = FLAT_BINDING(exp, bind_var)
-            ty_attr = nextTypeAttributes(ty_attr_names, ty_attr_iters)
+            ty_attr = nextTypeAttributes(ty_attr_names, ty_attr_iters, whole_attr, cr)
             push!(
               vars,
               VARIABLE(cr, ty, binding, vis, attr, ty_attr, cmt, info)
@@ -441,7 +454,7 @@ function scalarizeVariable(var::VARIABLE, vars::Vector{VARIABLE})
         end
       else
         for cr in crefs
-          ty_attr = nextTypeAttributes(ty_attr_names, ty_attr_iters)
+          ty_attr = nextTypeAttributes(ty_attr_names, ty_attr_iters, whole_attr, cr)
           push!(vars,
                 VARIABLE(cr, ty, binding, vis, attr, ty_attr, cmt, info))
         end
@@ -484,17 +497,34 @@ function scalarizeTypeAttributes(attrs::Vector{Tuple{String, Binding}},
   return (names, iters)
 end
 
+"""
+The type attributes of the next element of an array variable (`scalarizeVariable`): each attribute's next value
+(`names`, `iters` of `scalarizeTypeAttributes`). An attribute whose expression does not expand here has no iterator
+(`EXPRESSION_NONE_ITERATOR`): its value for the element `element` is the expression as given (`whole`) at the
+element's subscripts. A component of a ragged component array is scalarized before its expressions are evaluated
+(`_flattenRaggedArray`): Buildings' SingleLayer has `T[nSta](start = if stateAtSurface_a then cat(...) else {...})`
+in `lay[nLay]` of different numbers of states; `next` had no case for it, the failure of the whole translation
+without a message (with the arrays kept).
+"""
 function nextTypeAttributes(
   names::Vector{String},
   iters::Vector{ExpressionIterator},
+  whole::Vector{Tuple{String, Binding}} = Tuple{String, Binding}[],
+  element::Union{Nothing, ComponentRef} = nothing,
 )::Vector{Tuple{String, Binding}}
   local attrs = Tuple{String, Binding}[]
   local i::Int = 1
   local iter::ExpressionIterator
   local exp::Expression
   for name in names
-    (iter, exp) = next(iters[i])
-    iters[i] = iter
+    local given::Union{Nothing, Int} =
+      (iters[i] isa EXPRESSION_NONE_ITERATOR && element !== nothing) ? findfirst(a -> a[1] == name, whole) : nothing
+    if given !== nothing && isBound(whole[given][2])
+      exp = applySubscripts(element.subscripts, getTypedExp(whole[given][2]))
+    else
+      (iter, exp) = next(iters[i])
+      iters[i] = iter
+    end
     i = i + 1
     attrs = push!(attrs, (name, FLAT_BINDING(exp, Variability.PARAMETER)))
   end

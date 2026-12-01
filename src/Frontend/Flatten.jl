@@ -885,15 +885,23 @@ function flattenArray(
   #= if we don't scalarize flatten the class and vectorize it =#
   if !elementwise && !Flags.isSet(Flags.FRONTEND_SCALARIZE)
     local deletedBefore::Int = length(_deletedElementCrefs())
-    (vrs, sects) = flattenClass(
-      cls,
-      prefix,
-      visibility,
-      binding,
-      VARIABLE[],
-      SECTIONS(Equation[], Equation[], ALGORITHM[], ALGORITHM[]),
-      nil #= No structural submodels =#
-    )
+    try
+      (vrs, sects) = flattenClass(
+        cls,
+        prefix,
+        visibility,
+        binding,
+        VARIABLE[],
+        SECTIONS(Equation[], Equation[], ALGORITHM[], ALGORITHM[]),
+        nil #= No structural submodels =#
+      )
+    catch e
+      #= A ragged array of components inside this one (`RaggedInsideVectorizedArray`): this array element by
+         element too. =#
+      e isa RaggedInsideVectorizedArray || rethrow()
+      resize!(_deletedElementCrefs(), deletedBefore)
+      return _flattenRaggedArray(cls, dimensions, prefix, visibility, binding, vars, sections, subscripts)
+    end
     #= A ragged class, an element's dimension from its own parameters (Buildings' MultiLayer lay[nLay] with
        SingleLayer's T[nSta]: `Real[3, {2, 1, 2}] lay.T`), has no array of its variables over the elements. =#
     if any(v -> _hasRaggedDimension(v.ty), vrs)
@@ -970,6 +978,14 @@ function flattenArray(
 end
 
 """
+Thrown by `_flattenRaggedArray` for a ragged array of components inside an array of components flattened once
+(vectorized): the enclosing `flattenArray` catches it and flattens its own array element by element. Buildings'
+`conExtWin[3]` with `opa.lay[nLay]` whose numbers of states differ per `conExtWin`: `lay[1].material` was bound to
+the array of each `conExtWin`'s first material (`getRecordBindings`: "got non-record binding {Concrete(...), ...}").
+"""
+struct RaggedInsideVectorizedArray <: Exception end
+
+"""
 A ragged array of components (`_hasRaggedDimension`) of a flatten with arrays kept: flattened element by element and
 scalarized, as the scalarizing flatten writes it (`Real lay[1].T[1]`, ..., `der(lay[1].T[1]) = -lay[1].T[1]`), its
 settings on meanwhile. Arrays per element (`Real[2] lay[1].T`) do not do: the backend reads a reference to an array
@@ -978,6 +994,10 @@ kept as an element of the variable named without the reference's subscripts (`la
 function _flattenRaggedArray(cls::Class, dimensions::List{<:Dimension}, prefix::ComponentRef, visibility::VisibilityType,
                              binding::Option{<:Binding}, vars::Vector{VARIABLE}, sections::Sections,
                              subscripts::List{<:Subscript})::Tuple{Vector{VARIABLE}, Sections}
+  #= Inside an array of components flattened once (`wal.opa.lay`, `wal[2]` without subscripts) an element's
+     bindings and sizes are arrays over the enclosing array's elements (`wal.opa.layers.material[1]`, a record
+     per `wal`): that array element by element first (`flattenArray` catches this). =#
+  isComplexArray(prefix) && throw(RaggedInsideVectorizedArray())
   local settings::Vector{Tuple{Flags.DebugFlag, Bool}} =
     [(f, Flags.isSet(f)) for f in (Flags.FRONTEND_SCALARIZE, Flags.NF_EXPAND_OPERATIONS, Flags.NF_EXPAND_FUNC_ARGS)]
   for (f, _) in settings
