@@ -464,6 +464,11 @@ function isDeletedComponent(condition::Binding, prefix::ComponentRef, compNode::
       @match exp begin
         BOOLEAN_EXPRESSION(__) => !exp.value
 
+        #= Inside an array of components flattened once, a condition that differs per element is an array
+           (Buildings' FFD rooms: `{true, true, false, false, false, false}`): the enclosing array element by
+           element, where it is a Boolean (`RaggedInsideVectorizedArray`). =#
+        ARRAY_EXPRESSION(__) where (isComplexArray2(prefix)) => throw(RaggedInsideVectorizedArray())
+
         _ => begin
           Error.addSourceMessage(
             Error.CONDITIONAL_EXP_WITHOUT_VALUE,
@@ -793,7 +798,23 @@ function flattenComplexComponent(
     binding_var = variability(binding)
     comp_var = variability(comp)
     if comp_var <= Variability.STRUCTURAL_PARAMETER || binding_var <= Variability.STRUCTURAL_PARAMETER
-      local evaluatedBindingExp = evalExp(binding_exp)
+      local evaluatedBindingExp::Expression
+      if isComplexArray2(prefix)
+        #= Inside an array of components flattened once, a binding read per element can fail to evaluate where the
+           elements differ (`lay.material = {layers.material[i] for i in 1:size(layers.material, 1)}` of
+           Buildings' conPar[2] with 3 and 1 layers: "evalRangeExp got invalid arguments (1, {3, 1})"): the
+           enclosing array element by element (`RaggedInsideVectorizedArray`). =#
+        ErrorExt.setCheckpoint("NFFlatten.flattenComplexComponent.structural")
+        local evaluated::Bool
+        (evaluated, evaluatedBindingExp) = evalExpChecked(binding_exp)
+        if !evaluated
+          ErrorExt.rollBack("NFFlatten.flattenComplexComponent.structural")
+          throw(RaggedInsideVectorizedArray())
+        end
+        ErrorExt.delCheckpoint("NFFlatten.flattenComplexComponent.structural")
+      else
+        evaluatedBindingExp = evalExp(binding_exp)
+      end
       binding_exp = stripBindingInfo(evaluatedBindingExp)
     elseif binding_var == Variability.PARAMETER && isFinal(comp)
       #= A final parameter binding that does not evaluate is simplified: the expression is

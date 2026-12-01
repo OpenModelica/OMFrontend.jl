@@ -25,8 +25,8 @@ package RaggedComponents "arrays of components whose dimensions differ per eleme
   record Concrete = Mat(x = 2, nSta = 3);
   record Board = Mat(x = 3, nSta = 1);
   record Construction "Buildings.HeatTransfer.Data.OpaqueConstructions.Generic"
-    parameter Integer nLay = size(material, 1);
-    parameter Mat material[:];
+    parameter Integer nLay;
+    parameter Mat material[nLay];
     parameter Integer nSta[nLay] = {material[i].nSta for i in 1:nLay};
   end Construction;
 
@@ -57,12 +57,25 @@ package RaggedComponents "arrays of components whose dimensions differ per eleme
 
   model Multi "Buildings.HeatTransfer.Conduction.MultiLayer"
     parameter Construction layers;
-    MatLayer lay[layers.nLay](final nSta2 = {layers.nSta[i] for i in 1:layers.nLay},
+    parameter Boolean withFlow = true;
+    Real Q_flow if withFlow;
+    final parameter Integer nLay = layers.nLay;
+    MatLayer lay[nLay](final nSta2 = {layers.nSta[i] for i in 1:nLay},
                               material = {layers.material[i] for i in 1:size(layers.material, 1)});
   end Multi;
 
   model RaggedInVectorized "a ragged array of components inside an array of components (Buildings' conExtWin[3] with opa.lay[nLay])"
-    parameter Construction con[1] = {Construction(material = {Concrete(), Board(), Concrete()})};
+    parameter Construction con[1] = {Construction(nLay = 3, material = {Concrete(), Board(), Concrete()})};
     Multi wal[1](layers = con);
   end RaggedInVectorized;
+
+  model LayersPerElement "the numbers of layers differ per element of the enclosing array (Buildings' conPar[2])"
+    parameter Construction con[2] = {Construction(nLay = 3, material = {Concrete(), Board(), Concrete()}), Construction(nLay = 1, material = {Board()})};
+    Multi wal[2](layers = con);
+  end LayersPerElement;
+
+  model ConditionPerOuterElement "a conditional component whose condition differs per element of the enclosing array"
+    parameter Construction con = Construction(nLay = 2, material = {Concrete(), Board()});
+    Multi wal[2](each layers = con, withFlow = {true, false});
+  end ConditionPerOuterElement;
 end RaggedComponents;
