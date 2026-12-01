@@ -415,6 +415,22 @@ struct FUNCTION_DER
   lowerOrderDerivatives::List{InstNode}
 end
 
+"""
+    FUNCTION_INV(inputIndex, inputName, inverseCall)
+
+An `inverse` annotation of a function `y = f(..., u, ...)`: `inverse(u = g(..., y, ...))`. `inverseCall` is the call
+of `g` over the inputs and the output of `f` that gives `f`'s input `inputName`, its `inputIndex`-th. Functions on
+it are in FunctionInverse.jl (omc NFFunctionInverse).
+"""
+struct FUNCTION_INV
+  inputIndex::Int
+  inputName::String
+  inverseCall::Expression
+end
+
+"""The inverses of a function without an `inverse` annotation: one empty vector for all of them, never written."""
+const NO_FUNCTION_INVERSES = FUNCTION_INV[]
+
 """How a function or a call is inlined (omc's DAE.InlineType): one of the `*_INLINE` constants."""
 const InlineType = UInt8
 """`annotation(Inline = true)`."""
@@ -479,14 +495,17 @@ struct MODELICA_FUNCTION
   #= The inputs a partial derivative of a function is taken with respect to, by index
      (`function df = der(f, x)`; omc derivedInputs), empty for other functions. =#
   derivedInputs::List{Int}
+  #= The `inverse` annotations (omc inverses), shared by the function's copies: typed in place with its body. =#
+  inverses::Vector{FUNCTION_INV}
   #= One constructor for all argument types (docstring below the struct). =#
   function MODELICA_FUNCTION(@nospecialize(path::Absyn.Path), @nospecialize(node::InstNode), @nospecialize(inputs::List),
                       @nospecialize(outputs::List), @nospecialize(locals::List), @nospecialize(slots::List),
                       @nospecialize(returnType::ModelicaTypeImpl{MODELICA_FUNCTION}), @nospecialize(attributes::FUNCTION_ATTRIBUTES),
                       @nospecialize(derivatives::List), status::Base.RefValue{FunctionStatus},
-                      callCounter::Base.RefValue{Int}, @nospecialize(derivedInputs::List))
+                      callCounter::Base.RefValue{Int}, @nospecialize(derivedInputs::List),
+                      inverses::Vector{FUNCTION_INV})
     return new(path, node, inputs, outputs, locals, slots, returnType, attributes, derivatives, status, callCounter,
-               derivedInputs)
+               derivedInputs, inverses)
   end
 end
 
@@ -551,17 +570,25 @@ function MetaModelica.Accessors.ConstructionBase.setproperties(obj::ComponentRef
 end
 
 """
-    MODELICA_FUNCTION(path, node, inputs, outputs, locals, slots, returnType, attributes, derivatives, status, callCounter[, derivedInputs])
+    MODELICA_FUNCTION(path, node, inputs, outputs, locals, slots, returnType, attributes, derivatives, status, callCounter[, derivedInputs[, inverses]])
 
 A function. One constructor for all argument types (the default one was compiled per combination of `Cons`/`Nil`
 lists and path kinds at run time). The lists are `List` of any element type, as the default constructor took them:
-`new` converts them to the field types (a `Cons{Any}` built at run time). `derivedInputs` defaults to `nil`.
+`new` converts them to the field types (a `Cons{Any}` built at run time). `derivedInputs` defaults to `nil`,
+`inverses` to none (`NO_FUNCTION_INVERSES`).
 """
 MODELICA_FUNCTION(@nospecialize(path::Absyn.Path), @nospecialize(node::InstNode), @nospecialize(inputs::List),
            @nospecialize(outputs::List), @nospecialize(locals::List), @nospecialize(slots::List),
            @nospecialize(returnType::ModelicaType), @nospecialize(attributes::FUNCTION_ATTRIBUTES),
            @nospecialize(derivatives::List), status::Base.RefValue{FunctionStatus}, callCounter::Base.RefValue{Int}) =
   MODELICA_FUNCTION(path, node, inputs, outputs, locals, slots, returnType, attributes, derivatives, status, callCounter, nil)
+MODELICA_FUNCTION(@nospecialize(path::Absyn.Path), @nospecialize(node::InstNode), @nospecialize(inputs::List),
+           @nospecialize(outputs::List), @nospecialize(locals::List), @nospecialize(slots::List),
+           @nospecialize(returnType::ModelicaType), @nospecialize(attributes::FUNCTION_ATTRIBUTES),
+           @nospecialize(derivatives::List), status::Base.RefValue{FunctionStatus}, callCounter::Base.RefValue{Int},
+           @nospecialize(derivedInputs::List)) =
+  MODELICA_FUNCTION(path, node, inputs, outputs, locals, slots, returnType, attributes, derivatives, status, callCounter,
+                    derivedInputs, NO_FUNCTION_INVERSES)
 
 const NamedArg = Tuple{String,B} where {B <: Expression}
 const TypedNamedArg = Tuple{String, ExpT, TypeT, VariabilityT} where {ExpT <: Expression, TypeT <: ModelicaType, VariabilityT <: Int}

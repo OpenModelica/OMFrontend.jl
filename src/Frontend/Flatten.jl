@@ -2325,6 +2325,9 @@ function flattenFunction(func::MODELICA_FUNCTION, funcs::FunctionTree)::Function
           funcs = flattenFunction(der_fn, funcs)
         end
       end
+      for fn_inv in fn.inverses
+        funcs = collectExpFuncs(fn_inv.inverseCall, funcs)
+      end
     end
   end
   return funcs

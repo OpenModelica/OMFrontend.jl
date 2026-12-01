@@ -173,6 +173,7 @@ include("CardinalityTable.jl")
 include("ConnectEquations.jl")
 import .CardinalityTable
 include("FunctionDerivative.jl")
+include("FunctionInverse.jl")
 
 include("Function.jl")
 

@@ -114,7 +114,9 @@ function addLowerOrderDerivative2(fn::MODELICA_FUNCTION, lowerDerNode::InstNode)
                        fn.attributes,
                        fnDerivatives,
                        fn.status,
-                       fn.callCounter)
+                       fn.callCounter,
+                       fn.derivedInputs,
+                       fn.inverses)
   return f
 end
 
