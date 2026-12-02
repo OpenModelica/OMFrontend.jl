@@ -35,7 +35,7 @@ end
 
 @testset "arrays kept: a ragged array of components inside an array of components" begin
   #= Buildings' conExtWin[n] with opa.lay[nLay] (FanCoils.FourPipe, DualFanDualDuct.ClosedLoop): the enclosing array
-     element by element too (`RaggedInsideVectorizedArray`); an if-condition on a record field that does not
+     element by element too (`_elementwiseNeeded`); an if-condition on a record field that does not
      evaluate kept (`not {{false, false, false}}[2, 2]`, Typing); an attribute and a binding that do not expand at
      the element's subscripts (`start = if ... then fill(...)`, `m[nSta] = fill(...)`, Scalarize) =#
   local scode = OMFrontend.translateToSCode(OMFrontend.parseFile(_RAGGED_FILE))
