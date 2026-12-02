@@ -136,3 +136,48 @@ end
   @test occursin("c.y = c.k", flat)
   @test !occursin("c.y = true", flat)
 end
+
+@testset "A record field read per element of an enclosing array: its own element's value" begin
+  #= `lay(material = {layers.material[i] for i in ...})` in `Wall w[2](layers = dat)`: `w.layers.material[i]`'s value
+     is over w first; i applied to w's dimension gave w[i]'s layers ({{...}}[3], out of range) and w[$i2]'s own one
+     was lost (Buildings' MultiLayer in an array of constructions, `if material.steadyState`) =#
+  local program = OMFrontend.OpenModelicaParser.parseString("""
+    package FieldOverEnclosing
+      record Mat
+        parameter Real c = 1;
+        parameter Boolean steady = c < 1e-10;
+      end Mat;
+      record Layers
+        parameter Integer n = 3;
+        parameter Mat material[n];
+      end Layers;
+      model Layer
+        parameter Mat material;
+        Real u(start = 1, fixed = true);
+      equation
+        if material.steady then
+          u = 1;
+        else
+          der(u) = -u;
+        end if;
+      end Layer;
+      model Wall
+        parameter Layers layers;
+        Layer lay[layers.n](material = {layers.material[i] for i in 1:size(layers.material, 1)});
+      end Wall;
+      model M
+        parameter Layers dat[2] = {Layers(n = 3, material = {Mat(c = 0), Mat(c = 1), Mat(c = 2)}),
+                                   Layers(n = 3, material = {Mat(c = 1), Mat(c = 0), Mat(c = 2)})};
+        Wall w[2](layers = dat);
+      end M;
+    end FieldOverEnclosing;
+    """)
+  local scode = OMFrontend.translateToSCode(program)
+  local (kept, _) = OMFrontend.instantiateSCodeToFM("FieldOverEnclosing.M", scode; scalarize = false)
+  local (scal, _) = OMFrontend.instantiateSCodeToFM("FieldOverEnclosing.M", scode; scalarize = true)
+  #= steady: w[1].lay[1] and w[2].lay[2] =#
+  local expected::Vector{String} = sort([(i, j) in ((1, 1), (2, 2)) ? "1.0=w[$(i)].lay[$(j)].u" :
+                                         "-w[$(i)].lay[$(j)].u=der(w[$(i)].lay[$(j)].u)" for i in 1:2 for j in 1:3])
+  @test _flatEquationSet(scal) == expected
+  @test _flatEquationSet(OMFrontend.Frontend.scalarizeKeptArrays(kept)) == expected
+end

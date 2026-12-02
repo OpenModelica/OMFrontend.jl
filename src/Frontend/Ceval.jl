@@ -367,10 +367,11 @@ end
 
 #= The subscripts of a cref's enclosing parts (outermost first), an array part without them taking
    the element context's subscripts of its node; nothing when the context has none for one. =#
-function _enclosingContextSubscripts(cref::ComponentRef)::Union{Vector{Subscript}, Nothing}
+function _enclosingContextSubscripts(cref::ComponentRef;
+                                     enclosing::ComponentRef = rest(cref))::Union{Vector{Subscript}, Nothing}
   _isEmptyContext() && return nothing
   local subs = Subscript[]
-  local cr = rest(cref)
+  local cr = enclosing
   local used = false
   while !isEmpty(cr)
     local own = getSubscripts(cr)
@@ -449,9 +450,10 @@ end
    {true, false, false, false} then assert(...)` for hex.ele[1]: computeFlowResistance of the
    elements' array modifiers). A cref without them (the array itself) keeps the value. =#
 function _subscriptByEnclosingElements(@nospecialize(exp::Expression), cref::ComponentRef, extra::Int,
-                                       evalSubscripts::Bool, readsOwnElement::Bool)::Expression
+                                       evalSubscripts::Bool, readsOwnElement::Bool;
+                                       enclosing::ComponentRef = rest(cref))::Expression
   local subs = Subscript[]
-  local cr = rest(cref)
+  local cr = enclosing
   while !isEmpty(cr)
     for s in reverse(Base.collect(getSubscripts(cr)))
       pushfirst!(subs, s)
@@ -474,7 +476,7 @@ function _subscriptByEnclosingElements(@nospecialize(exp::Expression), cref::Com
     readsOwnElement || return exp
     #= Read inside the binding of a named element (`pendulum.L` in pendulum[1].string.r's
        binding): that element's (see _elementContext). =#
-    local csubs = _enclosingContextSubscripts(cref)
+    local csubs = _enclosingContextSubscripts(cref; enclosing)
     if csubs !== nothing && length(csubs) >= extra
       local cown = csubs[end - extra + 1:end]
       if evalSubscripts
@@ -547,7 +549,12 @@ function evalComponentBinding2(
   if isUnbound(binding)
     #= Constructed for the node, for example a record with bindings on its fields but none on
        the record instance; else the component's start value (already evaluated). =#
+    #= In the element context of the cref, as a binding's evaluation below: the parent's value read for an element
+       (`w[$i2].lay[$i1].material` of `lay(material = {layers.material[i] for i in 1:nLay})` reads w[$i2]'s layers). =#
+    local in_element0::Bool = _hasEnclosingSubscripts(cref)
+    in_element0 && push!(_elementContext(), cref)
     binding = makeComponentBinding(comp, node, toCref(defaultExp), target)
+    in_element0 && pop!(_elementContext())
     if isUnbound(binding)
       local (has_start::Bool, start_exp::Expression) =
         evalComponentStartBinding(node, comp, cref, target, evalSubscripts)
@@ -591,8 +598,10 @@ function evalComponentBinding2(
     exp = binding.bindingExp
     local cextra::Int = _valueDimensionCount(exp) - dimensionCount(getType(comp))
     if cextra > 0
+      #= The subscripts of the parts up to the bound parent are in the value already (recordFieldFromParent). =#
       exp = _subscriptByEnclosingElements(exp, cref, cextra, evalSubscripts,
-                                          _readsOwnElement(cref, defaultExp, getType(comp), cextra))
+                                          _readsOwnElement(cref, defaultExp, getType(comp), cextra);
+                                          enclosing = something(_aboveBoundParent(cref), rest(cref)))
       kept = _enclosingDimensionsKept(exp, comp)
     end
   elseif isvariant(binding, UNBOUND)
@@ -1031,9 +1040,55 @@ function recordFieldFromParent(cref::ComponentRef, @nospecialize(target::EvalTar
   local evaluated::Bool
   (exp, evaluated) = recordFieldFromParent(parent_cr, target)
   exp isa EVAL_FAILURE && return (exp, false)
-  exp = recordElement(firstName(cref), applySubscripts(subs, exp))
+  exp = recordElement(firstName(cref), _subscriptPastEnclosing(subs, exp, parent, parent_cr))
   (!evaluated && _isCrefExp(exp)) && return (exp, false)
   return (_evalValue(exp, target), true)
+end
+
+"""
+The subscripts `subs` of the record component `parent` (the last part of `parentCref`) applied to the value `exp` its
+parents gave it, past the leading dimensions of enclosing component arrays the value keeps: those of the parts above
+`parent` named without subscripts (`w.layers.material[k]` in `Wall w[2](layers = dat)`: w's, the value of
+`w.layers.material` over w first), at most as many as the value has more than `parent`. Applied to them,
+`material[k]` picked w's k-th element (Buildings' MultiLayer in an array of constructions, `material =
+{layers.material[i] for i in 1:nLay}`: lay[i]'s `material.steadyState` was w[i]'s, out of range for i > size(w)).
+"""
+function _subscriptPastEnclosing(subs::List{Subscript}, @nospecialize(exp::Expression), parent::InstNode,
+                                 parentCref::ComponentRef)::Expression
+  listEmpty(subs) && return exp
+  local whole::Int = 0
+  local cr::ComponentRef = rest(parentCref)
+  while isvariant(cr, COMPONENT_REF_CREF)
+    listEmpty(getSubscripts(cr)) && (whole += dimensionCount(getType(node(cr))))
+    cr = rest(cr)
+  end
+  whole == 0 && return applySubscripts(subs, exp)
+  local extra::Int = min(whole, _valueDimensionCount(exp) - dimensionCount(getType(parent)))
+  for _ in 1:extra
+    subs = Cons{Subscript}(SUBSCRIPT_WHOLE(), subs)
+  end
+  return applySubscripts(subs, exp)
+end
+
+"""
+The part of the record field `cref` above its nearest parent with a binding (`recordFieldFromParent` takes the field
+from it): the index subscripts of the parts below it are applied to the value already, those above it are not.
+`nothing` (all parts, as before) when no parent has a binding, a part below it has a slice (`conPar[:]`: its
+dimension stays in the value, applied again it keeps it), or a part down from it is an array named without
+subscripts: its dimension stays in the value, its element is the context's (Buildings' MixedAir,
+`air.datConPar.layers.nLay` read for `air.datConPar[2]`, `air(datConPar = datConPar)`: cut at `air`, each element
+read the first construction's layers).
+"""
+function _aboveBoundParent(cref::ComponentRef)::Union{Nothing, ComponentRef}
+  local cr::ComponentRef = rest(cref)
+  while isvariant(cr, COMPONENT_REF_CREF) && isvariant(node(cr), COMPONENT_NODE)
+    local subs::List{Subscript} = getSubscripts(cr)
+    all(isScalar, subs) || return nothing
+    (listEmpty(subs) && dimensionCount(getType(node(cr))) > 0) && return nothing
+    hasExp(getBinding(component(node(cr)))) && return rest(cr)
+    cr = rest(cr)
+  end
+  return nothing
 end
 
 "Whether `exp` is a component reference, under any binding information."
