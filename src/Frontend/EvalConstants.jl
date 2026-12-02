@@ -146,6 +146,20 @@ function checkConstantHasValue(cref::ComponentRef)
   fail()
 end
 
+"""
+The dimensions a reference covers: each part's node dimensions less its subscripts (`p.ph.k` in a vectorized
+equation over `p[2]`: 1, where its type, the class's, is Boolean).
+"""
+function prefixedDimCount(cref::ComponentRef)::Int
+  local n::Int = 0
+  local c::ComponentRef = cref
+  while isvariant(c, COMPONENT_REF_CREF)
+    n += max(0, dimensionCount(getType(c.node)) - length(c.subscripts))
+    c = c.restCref
+  end
+  return n
+end
+
 function evaluateExpTraverser(
   exp::Expression,
   constVariability::VariabilityType,
@@ -173,9 +187,12 @@ function evaluateExpTraverser(
              which the backend reads per element (a parameter stays in the flat model). Not in a scalarizing
              flatten: there the class is flattened per element, and the field's value over the components
              is the one structural sizes read (omc's CevalRecordArray9: `{i for i in layers.nSta}` over
-             `layers.nLay`). =#
+             `layers.nLay`). The other way too: a field bound by an `each` modifier (Buildings' PlaceholderLogical
+             `phHeaCoo[2](each final u_internal = have_heaWat)`, its `ph.k = u_internal`) evaluates to the one
+             value, where the reference is the field over the components (`phHeaCoo.ph.y = phHeaCoo.ph.k` became
+             `phHeaCoo.ph.y = true`, an array equal to a scalar). =#
           if !Flags.isSet(Flags.FRONTEND_SCALARIZE) && nodeVariability(cref) > Variability.CONSTANT &&
-             dimensionCount(value) > dimensionCount(ty)
+             (dimensionCount(value) > dimensionCount(ty) || dimensionCount(value) < prefixedDimCount(cref))
             value = outExp
           end
           outExp = value

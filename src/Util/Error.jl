@@ -2792,6 +2792,14 @@ const INVALID_FUNCTION_DERIVATIVE_INPUT =
     Gettext.gettext("‘%s‘ is not an input of function ‘%s‘."),
   )::ErrorTypes.Message
 
+const FUNCTION_INVALID_OUTPUTS_FOR_INVERSE =
+  ErrorTypes.MESSAGE(
+    390,
+    ErrorTypes.TRANSLATION(),
+    ErrorTypes.ERROR(),
+    Gettext.gettext("Invalid inverse annotation for ‘%s‘, only functions with exactly one output may have an inverse."),
+  )::ErrorTypes.Message
+
 const OPERATOR_OVERLOADING_ONE_OUTPUT_ERROR =
   ErrorTypes.MESSAGE(
     340,

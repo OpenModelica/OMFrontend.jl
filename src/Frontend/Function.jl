@@ -586,6 +586,10 @@ function typeFunctionBody(fn::MODELICA_FUNCTION)::MODELICA_FUNCTION
   for fn_der in fn.derivatives
     typeDerivative(fn_der)
   end
+  #= Type any inverses of the function (in place: the copies of the function share them). =#
+  for i in eachindex(fn.inverses)
+    fn.inverses[i] = typeInverse(fn.inverses[i], fn)
+  end
   #=  Sort the local variables based on their dependencies (omc). =#
   @assign fn.locals = sortLocals(fn.locals, InstNode_info(fn.node))
   return fn
@@ -682,7 +686,8 @@ function typeFunctionSignature(fn::MODELICA_FUNCTION)
       fn.derivatives,
       fn.status,
       fn.callCounter,
-      fn.derivedInputs)
+      fn.derivedInputs,
+      fn.inverses)
   end
   return fn
 end
@@ -1616,7 +1621,8 @@ function instFunction2(
           fnDerivatives,
           fn.status,
           fn.callCounter,
-          instPartialDerivedVars(def.classDef, fn.inputs, fn, info))
+          instPartialDerivedVars(def.classDef, fn.inputs, fn, info),
+          instInverses(fnNode, fn))
         fnNode = cacheAddFunc(fnNode, fn, specialBuiltin)
         (fnNode, specialBuiltin)
       end

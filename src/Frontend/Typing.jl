@@ -3858,10 +3858,18 @@ end
           EQUATION_BRANCH(
             __,
           ) where {(b.conditionVar <= Variability.STRUCTURAL_PARAMETER && !contains(b.condition, isIterator))} => begin
-            local evCond = evalExp(b.condition)
+            #= A condition that does not evaluate here is kept, as the array of components' values below: with the
+               arrays kept a condition of a component array's class reads its parameter as the array of the
+               components' values (`nPorts - 2` of ports of {2, 3, 2}: "evalBinarySub failed to evaluate
+               {2, 3, 2} - 2"), and the unrolled equation picks its branch per element. It was a failure of the
+               whole translation, without a message (99 Buildings models with the arrays kept). =#
+            ErrorExt.setCheckpoint("NFTyping.typeIfEquation.condition")
+            local (evaluated::Bool, evCond::Expression) = evalExpChecked(b.condition)
+            evaluated ? ErrorExt.delCheckpoint("NFTyping.typeIfEquation.condition") :
+                        ErrorExt.rollBack("NFTyping.typeIfEquation.condition")
             #= an array of components' values ({true, false}) keeps the condition: the
                vectorized equation is unrolled and its branch picked per element =#
-            isBoolean(evCond) && (@assign b.condition = evCond)
+            (evaluated && isBoolean(evCond)) && (@assign b.condition = evCond)
             if isFalse(b.condition)
               bl2
             else

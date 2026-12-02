@@ -70,6 +70,7 @@ function flatten(classInst::InstNode, name::String; prefix = COMPONENT_REF_EMPTY
   #@debug "CALLING TOP LEVEL FLATTEN"
   cmt = SCodeUtil.getElementComment(definition(classInst))
   isTopLevel && empty!(_deletedElementCrefs())
+  isTopLevel && (_elementwiseNeeded()[] = false)
   (vars, sections, structuralSubmodels) = flattenClass(
     getClass(classInst),
     prefix,
@@ -80,6 +81,9 @@ function flatten(classInst::InstNode, name::String; prefix = COMPONENT_REF_EMPTY
     structuralSubmodels,
     isTopLevel = isTopLevel,
   )
+  isTopLevel && Error.assertion(!_elementwiseNeeded()[],
+                                getInstanceName() + " left an array of components to flatten element by element: " + name,
+                                sourceInfo())
   flatModel = begin
     @match sections begin
       SECTIONS(__) => begin
@@ -159,6 +163,7 @@ function flattenClass(
 
     INSTANCED_CLASS(elements = CLASS_TREE_FLAT_TREE(components = comps)) =>
       begin
+        local elementwiseNeeded = _elementwiseNeeded()
         if isSome(binding)
           @match SOME(b) = binding
           if isBound(b)
@@ -182,6 +187,7 @@ function flattenClass(
                 structuralSubModels,
                 isTopLevel = isTopLevel,
               )
+              elementwiseNeeded[] && break
               bindings = listRest(bindings)
             end
           else
@@ -190,6 +196,7 @@ function flattenClass(
                 flattenComponent(c, prefix, visibility, binding,
                                  vars, sections, structuralSubModels,
                                  isTopLevel = isTopLevel)
+              elementwiseNeeded[] && break
             end
           end
         else
@@ -198,9 +205,10 @@ function flattenClass(
               flattenComponent(c, prefix, visibility, NONE(),
                                vars, sections, structuralSubModels,
                                isTopLevel = isTopLevel)
+            elementwiseNeeded[] && break
           end
         end
-        sections = flattenSections(cls.sections, prefix, sections)
+        elementwiseNeeded[] || (sections = flattenSections(cls.sections, prefix, sections))
         ()
       end
 
@@ -264,6 +272,7 @@ function flattenComponent(
       local deleted::Bool
       local per_element::Bool
       (deleted, per_element) = isDeletedComponent(condition, prefix, comp_node)
+      _elementwiseNeeded()[] && return (vars, sections, structuralSubModels)
       if deleted
         if per_element
           push!(_deletedElementCrefs(), prefixCref(comp_node, TYPE_UNKNOWN(), nil, prefix))
@@ -420,6 +429,15 @@ function isDeletedCref(cref::ComponentRef)::Bool
   return isInDeletedElement(cref)
 end
 
+#= Set where a component inside an array of components flattened once (vectorized) needs that array flattened
+   element by element: a ragged array of components (`_flattenRaggedArray`: Buildings' conExtWin[3] with
+   opa.lay[nLay]), a condition that differs per element (`isDeletedComponent`: FFD rooms), a structural binding that
+   does not evaluate over all elements (`flattenComplexComponent`: conPar[2] with 3 and 1 layers). The functions
+   between return at once; the nearest enclosing vectorized `flattenArray` clears it and flattens its array element by
+   element. =#
+_elementwiseNeeded()::Base.RefValue{Bool} =
+  get!(() -> Ref(false), task_local_storage(), :NFFlattenElementwiseNeeded)::Base.RefValue{Bool}
+
 #= Whether a cref names (a part of) a component deleted in one element. =#
 function isInDeletedElement(cref::ComponentRef)::Bool
   local deleted = _deletedElementCrefs()
@@ -463,6 +481,14 @@ function isDeletedComponent(condition::Binding, prefix::ComponentRef, compNode::
     isDeleted = begin
       @match exp begin
         BOOLEAN_EXPRESSION(__) => !exp.value
+
+        #= Inside an array of components flattened once, a condition that differs per element is an array
+           (Buildings' FFD rooms: `{true, true, false, false, false, false}`): the enclosing array element by
+           element, where it is a Boolean (`_elementwiseNeeded`). =#
+        ARRAY_EXPRESSION(__) where (isComplexArray2(prefix)) => begin
+          _elementwiseNeeded()[] = true
+          false
+        end
 
         _ => begin
           Error.addSourceMessage(
@@ -793,7 +819,24 @@ function flattenComplexComponent(
     binding_var = variability(binding)
     comp_var = variability(comp)
     if comp_var <= Variability.STRUCTURAL_PARAMETER || binding_var <= Variability.STRUCTURAL_PARAMETER
-      local evaluatedBindingExp = evalExp(binding_exp)
+      local evaluatedBindingExp::Expression
+      if isComplexArray2(prefix)
+        #= Inside an array of components flattened once, a binding read per element can fail to evaluate where the
+           elements differ (`lay.material = {layers.material[i] for i in 1:size(layers.material, 1)}` of
+           Buildings' conPar[2] with 3 and 1 layers: "evalRangeExp got invalid arguments (1, {3, 1})"): the
+           enclosing array element by element (`_elementwiseNeeded`). =#
+        ErrorExt.setCheckpoint("NFFlatten.flattenComplexComponent.structural")
+        local evaluated::Bool
+        (evaluated, evaluatedBindingExp) = evalExpChecked(binding_exp)
+        if !evaluated
+          ErrorExt.rollBack("NFFlatten.flattenComplexComponent.structural")
+          _elementwiseNeeded()[] = true
+          return (vars, sections)
+        end
+        ErrorExt.delCheckpoint("NFFlatten.flattenComplexComponent.structural")
+      else
+        evaluatedBindingExp = evalExp(binding_exp)
+      end
       binding_exp = stripBindingInfo(evaluatedBindingExp)
     elseif binding_var == Variability.PARAMETER && isFinal(comp)
       #= A final parameter binding that does not evaluate is simplified: the expression is
@@ -894,9 +937,13 @@ function flattenArray(
       SECTIONS(Equation[], Equation[], ALGORITHM[], ALGORITHM[]),
       nil #= No structural submodels =#
     )
-    #= A ragged class, an element's dimension from its own parameters (Buildings' MultiLayer lay[nLay] with
-       SingleLayer's T[nSta]: `Real[3, {2, 1, 2}] lay.T`), has no array of its variables over the elements. =#
-    if any(v -> _hasRaggedDimension(v.ty), vrs)
+    #= A component inside needs this array element by element (`_elementwiseNeeded`, a ragged array of components
+       inside this one); or a ragged class, an element's dimension from its own parameters (Buildings' MultiLayer
+       lay[nLay] with SingleLayer's T[nSta]: `Real[3, {2, 1, 2}] lay.T`), has no array of its variables over the
+       elements. =#
+    local elementwiseNeeded = _elementwiseNeeded()
+    if elementwiseNeeded[] || any(v -> _hasRaggedDimension(v.ty), vrs)
+      elementwiseNeeded[] = false
       resize!(_deletedElementCrefs(), deletedBefore)
       return _flattenRaggedArray(cls, dimensions, prefix, visibility, binding, vars, sections, subscripts)
     end
@@ -951,6 +998,7 @@ function flattenArray(
   else
     @match Cons{Dimension}(dim, rest_dims) = dimensions
     range_iter = fromDim(dim)
+    local elementwiseNeeded = _elementwiseNeeded()
     while hasNext(range_iter)
       (range_iter, sub_exp) = next(range_iter)
       (vars, sections) = flattenArray(
@@ -964,6 +1012,7 @@ function flattenArray(
         Cons{SUBSCRIPT_INDEX}(SUBSCRIPT_INDEX(sub_exp), subscripts);
         elementwise = elementwise,
       )
+      elementwiseNeeded[] && break
     end
   end
   return (vars, sections)
@@ -978,6 +1027,14 @@ kept as an element of the variable named without the reference's subscripts (`la
 function _flattenRaggedArray(cls::Class, dimensions::List{<:Dimension}, prefix::ComponentRef, visibility::VisibilityType,
                              binding::Option{<:Binding}, vars::Vector{VARIABLE}, sections::Sections,
                              subscripts::List{<:Subscript})::Tuple{Vector{VARIABLE}, Sections}
+  #= Inside an array of components flattened once (`wal.opa.lay`, `wal[2]` without subscripts) an element's
+     bindings and sizes are arrays over the enclosing array's elements (`wal.opa.layers.material[1]`, a record
+     per `wal`: `lay[1].material` was bound to the array of each `wal`'s first material, `getRecordBindings`: "got
+     non-record binding {Concrete(...), ...}"): that array element by element first (`_elementwiseNeeded`). =#
+  if isComplexArray(prefix)
+    _elementwiseNeeded()[] = true
+    return (vars, sections)
+  end
   local settings::Vector{Tuple{Flags.DebugFlag, Bool}} =
     [(f, Flags.isSet(f)) for f in (Flags.FRONTEND_SCALARIZE, Flags.NF_EXPAND_OPERATIONS, Flags.NF_EXPAND_FUNC_ARGS)]
   for (f, _) in settings
@@ -1132,9 +1189,23 @@ end
     isVectorizedWhole(cref, prefix)
 
 Whether `cref`, in an equation of the component array `prefix`, is an array once the component array is vectorized
-and may stand in an array equality as it is: inside the component (`isBelow`) and without subscripts of its own.
+and may stand in an array equality as it is: inside the component (`isBelow`), without subscripts of its own, and a
+component at every level below `prefix`. A constant of a package local to the component (`res.Medium.h_default` of
+`replaceable package Medium`) is one value, not one per element: `res.port_a.h_outflow = res.Medium.h_default` as an
+array equality became `Real[10] = 45300.945` (Buildings' PartialResistance with `each allowFlowReversal = false`).
 """
-isVectorizedWhole(cref::ComponentRef, prefix::ComponentRef)::Bool = !hasSubscripts(cref) && isBelow(cref, prefix)
+isVectorizedWhole(cref::ComponentRef, prefix::ComponentRef)::Bool =
+  !hasSubscripts(cref) && isBelow(cref, prefix) && _componentsDownTo(cref, prefix)
+
+"Whether each part of `cref` above `prefix` (`isBelow`) names a component, not a class (a package)."
+function _componentsDownTo(cref::ComponentRef, prefix::ComponentRef)::Bool
+  local cr::ComponentRef = cref
+  while isvariant(cr, COMPONENT_REF_CREF) && !isEqual(cr, prefix)
+    isComponent(cr.node) || return false
+    cr = cr.restCref
+  end
+  return true
+end
 
 """
     vectorizationIndex(iterator)
@@ -2324,6 +2395,9 @@ function flattenFunction(func::MODELICA_FUNCTION, funcs::FunctionTree)::Function
         for der_fn in getCachedFuncs(fn_der.derivativeFn)
           funcs = flattenFunction(der_fn, funcs)
         end
+      end
+      for fn_inv in fn.inverses
+        funcs = collectExpFuncs(fn_inv.inverseCall, funcs)
       end
     end
   end

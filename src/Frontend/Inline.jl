@@ -207,6 +207,12 @@ function inlineCall(call::Call, top = nothing)::Expression
           exp = CALL_EXPRESSION(call)
           return exp
         end
+        #= A function with an inverse annotation and without Inline = true stays a call: inlined, `y = f(u)` could
+           not be solved for `u` by the inverse (omc keeps the call and solves by it). =#
+        if !isempty(fn.inverses) && fn.attributes.inline == NO_INLINE
+          exp = CALL_EXPRESSION(call)
+          return exp
+        end
         body = getBody(fn)
         #= This function can so far only handle functions with at most one
            statement and output and no local variables. =#
