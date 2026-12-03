@@ -1699,7 +1699,23 @@ end
 function evalIfExp(e::IF_EXPRESSION, @nospecialize(target::EvalTarget))::Expression
   local cond::Expression = evalExp_impl(e.condition, target)
   cond isa EVAL_FAILURE && return cond
-  return _bindingExpMapEval(IF_EXPRESSION(cond, e.trueBranch, e.falseBranch), (x) -> evalIfExp2(x::IF_EXPRESSION, target))
+  #= A condition over component arrays (a binding evaluated in its class, arrays kept): the map takes each element's
+     condition, and each branch must give that element's value too. Unevaluated, a branch was evaluated whole for
+     every element (Buildings' FlowMachineInterface in bui[3]: V_flow_max = if per.V_flow_max > eps then
+     per.V_flow_max else V_flow_nominal became {{a, b, c}, {a, b, c}, {a, b, c}}). The branches are evaluated
+     first, errors ignored: one not evaluated is kept as it was. =#
+  local (t::Expression, f::Expression) = (e.trueBranch, e.falseBranch)
+  if cond isa BINDING_EXP && propagatedDimCount(cond) > 0
+    t = _evalBranchForMap(t)
+    f = _evalBranchForMap(f)
+  end
+  return _bindingExpMapEval(IF_EXPRESSION(cond, t, f), (x) -> evalIfExp2(x::IF_EXPRESSION, target))
+end
+
+"An if-expression's branch evaluated for `evalIfExp`'s map, errors ignored; the branch itself where it fails."
+function _evalBranchForMap(@nospecialize(branch::Expression))::Expression
+  local v::Expression = evalExp_impl(branch, EVALTARGET_IGNORE_ERRORS())
+  return v isa EVAL_FAILURE ? branch : v
 end
 
 function evalIfExp2(e::IF_EXPRESSION, @nospecialize(target::EvalTarget))::Expression

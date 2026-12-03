@@ -281,3 +281,39 @@ end
   @test occursin("pum[\$i1].eff.x = time * pum[\$i1].eff.vNom", flat)
   @test !occursin("pum.eff.per.pressure.V[", flat)
 end
+
+@testset "An if-expression over a component array evaluated in its class: each element's branch" begin
+  #= `vMax = if per.vMax > 1e-10 then per.vMax else vNom` in `p[2]`, read by an if-equation's condition: the condition
+     is evaluated over the components, each element took the branch whole, {{1.0, 3.0}, {1.0, 3.0}} (Buildings'
+     FlowMachineInterface V_flow_max in SeriesConstantFlow's bui[3]) =#
+  local program = OMFrontend.OpenModelicaParser.parseString("""
+    package IfOverComponents
+      record Data
+        parameter Real V[:] = {0, 0} annotation(Evaluate = true);
+        final parameter Real vMax = V[end] - V[end - 1];
+      end Data;
+      model Eff
+        parameter Data per;
+        final parameter Real vNom = per.V[end];
+        final parameter Real vMax = if per.vMax > 1e-10 then per.vMax else vNom;
+        Real y;
+      equation
+        if vMax > 2 then
+          y = 1;
+        else
+          y = 2;
+        end if;
+      end Eff;
+      model Pump
+        parameter Data per;
+        Eff eff(final per = per);
+      end Pump;
+      model M
+        Pump p[2](per(V = {{1, 2, 3}, {4, 5, 8}}));
+      end M;
+    end IfOverComponents;
+    """)
+  local (fm, _) = OMFrontend.instantiateSCodeToFM("IfOverComponents.M", OMFrontend.translateToSCode(program); scalarize = false)
+  local vMax = only(v for v in fm.variables if OMFrontend.Frontend.toString(v.name) == "p.eff.vMax")
+  @test OMFrontend.Frontend.toString(vMax.binding) == "{1.0, 3.0}"
+end
