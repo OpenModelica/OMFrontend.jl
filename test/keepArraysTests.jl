@@ -242,3 +242,42 @@ end
   @test "conExt[2].opa.lay[1].port_b.T=conExt[2].opa.lay[2].port_a.T" in k
   @test !("conExt[2].opa.lay[1].port_b.Q_flow=0.0" in k)
 end
+
+@testset "A parameter whose binding evaluates in part: the reference kept" begin
+  #= In `pum[2](final per = per)`, `vNom = per.pressure.V[n]` read in the loop over pum: the field's value comes from
+     the record modifier `pressure = if per.have then ...`, whose condition per element is not evaluated there. The
+     value was `pum.eff.per.pressure.V[pum.eff.n]`, an element of no pump (NFEvalConstants; Buildings'
+     FlowMachineInterface V_flow_nominal, PumpParallel) =#
+  local program = OMFrontend.OpenModelicaParser.parseString("""
+    package PartialBinding
+      record P
+        parameter Real V[3];
+      end P;
+      record D
+        parameter P pressure;
+        parameter Boolean have = true;
+      end D;
+      model E
+        parameter D per;
+        parameter Integer n annotation(Evaluate = true);
+        parameter Real w[size(per.pressure.V, 1)] = fill(1.0, 3);
+        final parameter Real vNom = per.pressure.V[n];
+        Real x;
+      equation
+        x = time * vNom;
+      end E;
+      model Mover
+        parameter D per;
+        E eff(per(final pressure = if per.have then per.pressure else P(V = zeros(3))), final n = 3);
+      end Mover;
+      model M
+        parameter D per[2](each pressure(V = {1, 2, 3}));
+        Mover pum[2](final per = per);
+      end M;
+    end PartialBinding;
+    """)
+  local (fm, _) = OMFrontend.instantiateSCodeToFM("PartialBinding.M", OMFrontend.translateToSCode(program); scalarize = false)
+  local flat = OMFrontend.toString(fm)
+  @test occursin("pum[\$i1].eff.x = time * pum[\$i1].eff.vNom", flat)
+  @test !occursin("pum.eff.per.pressure.V[", flat)
+end
