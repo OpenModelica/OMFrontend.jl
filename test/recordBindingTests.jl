@@ -62,3 +62,16 @@ end
     @test !occursin("'f'(", equation)
   end
 end
+
+#= c2 = if k > 0 then c1 else Curve(V = {3, 4}), k an external function's value: an equation (omc), the fields of c2
+   unbound (fixed = false), and the backend read them before the initialization (Buildings' pump curve, its condition
+   of the heat pump's external tables: "x must be strictly increasing"). Each field its own if-expression
+   (chooseRecordBranches). c3's condition, a parameter of fixed = false, stays omc's initial equation. =#
+@testset "A record's if-binding of an external function's value, field by field" begin
+  local flat = OMFrontend.flattenModel("RecordBindings.IfBranches.M", _RECORD_BINDINGS_FILE; scalarize = false)
+  local vars::Dict{String, Tuple{String, String}} = _recordBindingVariables(first(flat))
+  @test occursin("if k > 0.0 then c1.V else {3.0, 4.0}", vars["c2.V"][2])
+  local s::String = OMFrontend.toFlatModelica(flat)
+  @test !occursin("'c2' = if", s)
+  @test occursin("'c3' = if", s)
+end

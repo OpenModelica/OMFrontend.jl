@@ -772,7 +772,9 @@ end
 An array of records each chosen by a parameter condition (MSL 4 BaseStackData's
 `cellData[Ns, Np] = {{if anyTrue(...) then cellDataDegraded else cellDataOriginal ...}}`):
 each element the record its evaluated condition chooses, split into its fields, as omc
-evaluates those conditions. `exp` unchanged where a condition does not evaluate.
+evaluates those conditions. A parameter condition that does not evaluate and reads no parameter of fixed = false:
+the record of the branches' fields, each field an if-expression, where both branches are records of one type; `exp`
+unchanged otherwise (omc's initial equation).
 """
 function chooseRecordBranches(@nospecialize(exp::Expression))::Expression
   if exp isa ARRAY_EXPRESSION
@@ -780,10 +782,46 @@ function chooseRecordBranches(@nospecialize(exp::Expression))::Expression
     return all(isRecordOrRecordArray, elements) ? ARRAY_EXPRESSION(exp.ty, elements, false) : exp
   elseif exp isa IF_EXPRESSION
     local cond = tryEvalExp(exp.condition)
-    cond isa BOOLEAN_EXPRESSION || return exp
-    return chooseRecordBranches(splitRecordCref(cond.value ? exp.trueBranch : exp.falseBranch))
+    cond isa BOOLEAN_EXPRESSION && return chooseRecordBranches(splitRecordCref(cond.value ? exp.trueBranch : exp.falseBranch))
+    #= Buildings' FlowControlled_m_flow: `eff(per(pressure = if per.havePressureCurve then per.pressure else
+       flowParameters(V_flow = ..., dp = ...)))`, its condition of m_flow_nominal from the heat pump's external tables
+       (omc evaluates those). As an initial equation the fields had no binding; the pump's curve parameters were 0 at
+       the build ("x must be strictly increasing" in splineDerivatives). =#
+    #= Only a parameter condition: one that reads a parameter the initialization computes (fixed = false) stays
+       omc's initial equation, its value unknown before the initialization; a time-varying one stays one equation. =#
+    (variability(exp.condition) <= Variability.NON_STRUCTURAL_PARAMETER &&
+     !contains(exp.condition, _unfixedParameterCref)) || return exp
+    local t::Expression = _recordOfBranch(exp.trueBranch)
+    local f::Expression = _recordOfBranch(exp.falseBranch)
+    (t isa RECORD_EXPRESSION && f isa RECORD_EXPRESSION && isEqual(t.ty, f.ty) &&
+     length(t.elements) == length(f.elements)) || return exp
+    return RECORD_EXPRESSION(t.path, t.ty, Expression[IF_EXPRESSION(exp.condition, a, b) for (a, b) in zip(t.elements, f.elements)])
   end
   return exp
+end
+
+"Whether `e` is a reference to a parameter of fixed = false (`chooseRecordBranches`)."
+function _unfixedParameterCref(@nospecialize(e::Expression))::Bool
+  return @match e begin
+    CREF_EXPRESSION(cref = COMPONENT_REF_CREF(node = node)) where {isComponent(node)} => begin
+      local comp = component(node)
+      isParameter(comp) && !getFixedAttribute(comp)
+    end
+    _ => false
+  end
+end
+
+"""
+A branch of a record-valued if-expression as a record (`chooseRecordBranches`): a record reference's fields, a record
+constructor's arguments (unevaluated); else the branch as it is.
+"""
+function _recordOfBranch(@nospecialize(branch::Expression))::Expression
+  local r::Expression = chooseRecordBranches(splitRecordCref(branch))
+  r isa CALL_EXPRESSION || return r
+  return @match r.call begin
+    TYPED_CALL(__) where {isRecordConstructor(r.call)} => toRecordExpression(r.call, typeOf(r))
+    _ => r
+  end
 end
 
 function flattenComplexComponent(
