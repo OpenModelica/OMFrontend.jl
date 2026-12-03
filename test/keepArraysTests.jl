@@ -181,3 +181,64 @@ end
   @test _flatEquationSet(scal) == expected
   @test _flatEquationSet(OMFrontend.Frontend.scalarizeKeptArrays(kept)) == expected
 end
+
+@testset "A ragged array of components with connects inside: element by element, the connects kept" begin
+  #= `ConR conExt[2](nLay = {1, 2})`, each with a chain of nLay conductors: the loop of connects `for i in 1:nLay - 1`
+     over a range per element ("got invalid range 1:{0, 1}" where the class was flattened once), and the connects of
+     the element-wise flatten dropped by scalarizeEquations (flows defaulted to zero; Buildings' Case600FF conExt) =#
+  local program = OMFrontend.OpenModelicaParser.parseString("""
+    package RaggedConnects
+      connector HP
+        Real T;
+        flow Real Q_flow;
+      end HP;
+      model Cond
+        parameter Real G = 1;
+        HP port_a, port_b;
+      equation
+        port_a.Q_flow = G * (port_a.T - port_b.T);
+        port_a.Q_flow + port_b.Q_flow = 0;
+      end Cond;
+      model Src
+        parameter Real T0;
+        HP port;
+      equation
+        port.T = T0;
+      end Src;
+      model Multi
+        parameter Integer nLay;
+        HP port_a, port_b;
+        Cond lay[nLay];
+      equation
+        connect(port_a, lay[1].port_a);
+        for i in 1:nLay - 1 loop
+          connect(lay[i].port_b, lay[i + 1].port_a);
+        end for;
+        connect(lay[nLay].port_b, port_b);
+      end Multi;
+      model ConR
+        parameter Integer nLay;
+        HP opa_a, opa_b;
+        Multi opa(nLay = nLay);
+      equation
+        connect(opa.port_a, opa_a);
+        connect(opa.port_b, opa_b);
+      end ConR;
+      model M
+        ConR conExt[2](nLay = {1, 2});
+        Src hot[2](each T0 = 300), cold[2](each T0 = 290);
+      equation
+        connect(conExt.opa_a, hot.port);
+        connect(conExt.opa_b, cold.port);
+      end M;
+    end RaggedConnects;
+    """)
+  local scode = OMFrontend.translateToSCode(program)
+  local (kept, _) = OMFrontend.instantiateSCodeToFM("RaggedConnects.M", scode; scalarize = false)
+  local (scal, _) = OMFrontend.instantiateSCodeToFM("RaggedConnects.M", scode; scalarize = true)
+  local k = _flatEquationSet(OMFrontend.Frontend.scalarizeKeptArrays(kept))
+  @test k == _flatEquationSet(scal)
+  #= the chain of conExt[2]: its two conductors joined, not each one's flow defaulted to zero =#
+  @test "conExt[2].opa.lay[1].port_b.T=conExt[2].opa.lay[2].port_a.T" in k
+  @test !("conExt[2].opa.lay[1].port_b.Q_flow=0.0" in k)
+end

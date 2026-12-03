@@ -1048,6 +1048,12 @@ function _flattenRaggedArray(cls::Class, dimensions::List{<:Dimension}, prefix::
       scalarizeVariable(v, vars)
     end
     @match SECTIONS(__) = sects
+    #= The connects as they are, for the connection handling after the flatten: scalarizeEquations, which runs after
+       it otherwise, drops them (the connects inside Buildings' conExt[4] with opa.lay[nLay]: the flows defaulted to
+       zero, 21 unknowns without an equation in Case600FF). Flattened element by element they are unrolled. =#
+    for eq in sects.equations
+      isvariant(eq, EQUATION_CONNECT) && (sections = prependEquation(eq, sections))
+    end
     for eq in scalarizeEquations(sects.equations)
       sections = prependEquation(eq, sections)
     end
@@ -1530,6 +1536,8 @@ function flattenEquations(eql::Vector{Equation}, prefix::ComponentRef)
   local equations::Vector{Equation} = Equation[]
   for eq in eql
     equations = flattenEquation(eq, prefix, equations)
+    #= a for-equation whose range differs per element: the enclosing array element by element (unrollForLoop) =#
+    (isvariant(eq, EQUATION_FOR) && _elementwiseNeeded()[]) && break
   end
   return equations
 end
@@ -1738,6 +1746,13 @@ function unrollForLoop(forLoop::Equation, prefix::ComponentRef, equations::Vecto
      in the for loop body. =#
   range = flattenExp(range, prefix)
   range = evalExp(range, EVALTARGET_RANGE(Equation_info(forLoop)))
+  #= Inside an array of components flattened once, a range that differs per element (MultiLayer's
+     `for i in 1:nLay - 1 loop connect(...)` in Buildings' conExt[4] with opa.lay[nLay]: "got invalid range
+     1:{0, 1, 2}"): the enclosing array element by element (`_elementwiseNeeded`). =#
+  if _rangeOverElements(range) && isComplexArray2(prefix)
+    _elementwiseNeeded()[] = true
+    return equations
+  end
   range_iter = RangeIterator_fromExp(range)
   while hasNext(range_iter)
     (range_iter, val) = next(range_iter)
@@ -1748,6 +1763,13 @@ function unrollForLoop(forLoop::Equation, prefix::ComponentRef, equations::Vecto
     equations = append!(equations, unrolled_body)
   end
   return equations
+end
+
+"Whether a bound of the range `range` is an array: one bound per element of an array of components."
+function _rangeOverElements(@nospecialize(range::Expression))::Bool
+  range isa RANGE_EXPRESSION || return false
+  (range.start isa ARRAY_EXPRESSION || range.stop isa ARRAY_EXPRESSION) && return true
+  return isSome(range.step) && (Util.getOption(range.step) isa ARRAY_EXPRESSION)
 end
 
 function splitForLoop(
