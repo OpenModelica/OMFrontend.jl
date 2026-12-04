@@ -841,7 +841,8 @@ end
   subs = simplifyList(subs, arrayDims(typeOf(e)))
   cond = ! listEmpty(subs) && isArray(subscriptedExp) && ! isEmptyArray(subscriptedExp) &&
     ArrayUtil.allEqual(arrayElements(subscriptedExp), isEqual)
-  if !split && !(ListUtil.all(subs, isLiteral))
+  #= only for a scalar result, as omc: a slice of equal elements stays an array =#
+  if !split && !(ListUtil.all(subs, isLiteral)) && isScalar(ty)
     while cond
       @match h <| subs = subs
       subscriptedExp = arrayGet(arrayElements(subscriptedExp), 1)

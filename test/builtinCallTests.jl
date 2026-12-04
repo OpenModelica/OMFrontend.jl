@@ -61,6 +61,17 @@ package Builtins
     Real ds = DynamicSelect(1.0, time);
     String n = getInstanceName();
   end Misc;
+  model SumSlice
+    parameter Integer n = 3;
+    parameter Real mCon[n] = fill(1.5, n) annotation(Evaluate = true);
+    final parameter Real mDis[n] = {sum(mCon[i:n]) for i in 1:n};
+    Real u[3] = {time, 2 * time, 3 * time};
+    Real d[3];
+  equation
+    for i in 1:3 loop
+      d[i] = sum(u[i:3]);
+    end for;
+  end SumSlice;
 end Builtins;
 """
 
@@ -109,6 +120,13 @@ end
     @test occursin("dk = der(k);", flat)
     @test occursin("parameter String s = ''String'.f'('Builtins.R'(p));", flat)
     @test occursin("\"Misc\"", flat)
+  end
+  @testset "sum of a slice by an iterator" begin
+    #= a slice of unknown size is not taken for an index; a slice of equal elements stays an array =#
+    local flat::String = _biFlat("SumSlice")
+    for eq in ("'mDis[1]' = 4.5;", "'mDis[2]' = 3.0;", "'d[2]' = 'u[2]' + 'u[3]';", "'d[3]' = 'u[3]';")
+      @test occursin(eq, flat)
+    end
   end
   @testset "errors" begin
     @test _biFails("model M Real x = ndims(); end M;")

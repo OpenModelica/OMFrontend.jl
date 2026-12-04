@@ -62,3 +62,14 @@ end
     @test !occursin("'f'(", equation)
   end
 end
+
+#= a record bound to an if-expression whose condition does not evaluate: each field its own if-expression;
+   a condition reading a fixed = false parameter stays an initial equation =#
+@testset "A record's if-binding of an external function's value, field by field" begin
+  local flat = OMFrontend.flattenModel("RecordBindings.IfBranches.M", _RECORD_BINDINGS_FILE; scalarize = false)
+  local vars::Dict{String, Tuple{String, String}} = _recordBindingVariables(first(flat))
+  @test occursin("if k > 0.0 then c1.V else {3.0, 4.0}", vars["c2.V"][2])
+  local s::String = OMFrontend.toFlatModelica(flat)
+  @test !occursin("'c2' = if", s)
+  @test occursin("'c3' = if", s)
+end

@@ -128,4 +128,27 @@ package RecordBindings "Record bindings and package constants of records (MSL Ba
       der(x) = y - 3 * x - 3;
     end M;
   end PartialRecord;
+  package IfBranches "a record parameter bound to an if-expression of records whose condition does not evaluate"
+    record Curve
+      Real V[2];
+    end Curve;
+    function ext "an external function the frontend does not evaluate"
+      input Real u;
+      output Real y;
+      external "C" y = omfRecordBindingsUnknown(u);
+    end ext;
+    model M
+      parameter Real u = 1;
+      parameter Real k = ext(u) "non-structural: an external function of a parameter";
+      parameter Real m(fixed = false);
+      parameter Curve c1 = Curve(V = {1, 2});
+      parameter Curve c2 = if k > 0 then c1 else Curve(V = {3, 4});
+      parameter Curve c3 = if m > 0 then c1 else Curve(V = {3, 4});
+      Real x(start = 0, fixed = true);
+    initial equation
+      m = 1;
+    equation
+      der(x) = c2.V[2] + c3.V[2];
+    end M;
+  end IfBranches;
 end RecordBindings;

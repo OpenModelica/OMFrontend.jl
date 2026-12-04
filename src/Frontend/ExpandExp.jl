@@ -783,6 +783,12 @@ end
   local ty::ModelicaType
   @match RANGE_EXPRESSION(ty = ty) = exp
   expanded = hasKnownSize(ty)
+  #= literal bounds whose type still reads a replaced iterator: retype from the bounds =#
+  if !expanded && isLiteral(exp.start) && isLiteral(exp.stop) && (isNone(exp.step) || isLiteral(Util.getOption(exp.step)))
+    exp = retype(exp)
+    ty = typeOf(exp)
+    expanded = hasKnownSize(ty)
+  end
   if expanded
     outExp = evalExp(exp)
   else
@@ -944,7 +950,10 @@ Expands a component reference
           #= The outer CREF_EXPRESSION type may have unresolved DIMENSION_EXP
              (e.g. "pipe2.n - 1") while the inner cref type has the resolved
              DIMENSION_INTEGER. Try expansion using the cref's own type. =#
-          return(expandCref3(expandCref2(crefExp.cref),
+          local subs = expandCref2(crefExp.cref)
+          #= a slice of unknown size is not expanded (it would be taken for an index) =#
+          any(l -> any(s -> s isa SUBSCRIPT_SLICE, l), subs) && return (crefExp, false)
+          return(expandCref3(subs,
                              crefExp.cref,
                              arrayElementType(crefExp.cref.ty)),
                  true)

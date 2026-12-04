@@ -772,7 +772,9 @@ end
 An array of records each chosen by a parameter condition (MSL 4 BaseStackData's
 `cellData[Ns, Np] = {{if anyTrue(...) then cellDataDegraded else cellDataOriginal ...}}`):
 each element the record its evaluated condition chooses, split into its fields, as omc
-evaluates those conditions. `exp` unchanged where a condition does not evaluate.
+evaluates those conditions. A parameter condition that does not evaluate and reads no parameter of fixed = false:
+the record of the branches' fields, each field an if-expression, where both branches are records of one type; `exp`
+unchanged otherwise (omc's initial equation).
 """
 function chooseRecordBranches(@nospecialize(exp::Expression))::Expression
   if exp isa ARRAY_EXPRESSION
@@ -780,10 +782,42 @@ function chooseRecordBranches(@nospecialize(exp::Expression))::Expression
     return all(isRecordOrRecordArray, elements) ? ARRAY_EXPRESSION(exp.ty, elements, false) : exp
   elseif exp isa IF_EXPRESSION
     local cond = tryEvalExp(exp.condition)
-    cond isa BOOLEAN_EXPRESSION || return exp
-    return chooseRecordBranches(splitRecordCref(cond.value ? exp.trueBranch : exp.falseBranch))
+    cond isa BOOLEAN_EXPRESSION && return chooseRecordBranches(splitRecordCref(cond.value ? exp.trueBranch : exp.falseBranch))
+    #= a parameter condition that does not evaluate: a record of if-expressions, field by field (not for a
+       condition reading a fixed = false parameter, or a time-varying one) =#
+    (variability(exp.condition) <= Variability.NON_STRUCTURAL_PARAMETER &&
+     !contains(exp.condition, _unfixedParameterCref)) || return exp
+    local t::Expression = _recordOfBranch(exp.trueBranch)
+    local f::Expression = _recordOfBranch(exp.falseBranch)
+    (t isa RECORD_EXPRESSION && f isa RECORD_EXPRESSION && isEqual(t.ty, f.ty) &&
+     length(t.elements) == length(f.elements)) || return exp
+    return RECORD_EXPRESSION(t.path, t.ty, Expression[IF_EXPRESSION(exp.condition, a, b) for (a, b) in zip(t.elements, f.elements)])
   end
   return exp
+end
+
+"Whether `e` is a reference to a parameter of fixed = false (`chooseRecordBranches`)."
+function _unfixedParameterCref(@nospecialize(e::Expression))::Bool
+  return @match e begin
+    CREF_EXPRESSION(cref = COMPONENT_REF_CREF(node = node)) where {isComponent(node)} => begin
+      local comp = component(node)
+      isParameter(comp) && !getFixedAttribute(comp)
+    end
+    _ => false
+  end
+end
+
+"""
+A branch of a record-valued if-expression as a record (`chooseRecordBranches`): a record reference's fields, a record
+constructor's arguments (unevaluated); else the branch as it is.
+"""
+function _recordOfBranch(@nospecialize(branch::Expression))::Expression
+  local r::Expression = chooseRecordBranches(splitRecordCref(branch))
+  r isa CALL_EXPRESSION || return r
+  return @match r.call begin
+    TYPED_CALL(__) where {isRecordConstructor(r.call)} => toRecordExpression(r.call, typeOf(r))
+    _ => r
+  end
 end
 
 function flattenComplexComponent(
@@ -1048,6 +1082,10 @@ function _flattenRaggedArray(cls::Class, dimensions::List{<:Dimension}, prefix::
       scalarizeVariable(v, vars)
     end
     @match SECTIONS(__) = sects
+    #= keep the connects for the connection handling; scalarizeEquations drops them =#
+    for eq in sects.equations
+      isvariant(eq, EQUATION_CONNECT) && (sections = prependEquation(eq, sections))
+    end
     for eq in scalarizeEquations(sects.equations)
       sections = prependEquation(eq, sections)
     end
@@ -1530,6 +1568,8 @@ function flattenEquations(eql::Vector{Equation}, prefix::ComponentRef)
   local equations::Vector{Equation} = Equation[]
   for eq in eql
     equations = flattenEquation(eq, prefix, equations)
+    #= a for-equation whose range differs per element: the enclosing array element by element (unrollForLoop) =#
+    (isvariant(eq, EQUATION_FOR) && _elementwiseNeeded()[]) && break
   end
   return equations
 end
@@ -1738,6 +1778,11 @@ function unrollForLoop(forLoop::Equation, prefix::ComponentRef, equations::Vecto
      in the for loop body. =#
   range = flattenExp(range, prefix)
   range = evalExp(range, EVALTARGET_RANGE(Equation_info(forLoop)))
+  #= a range that differs per element of an array of components: flatten that array element by element =#
+  if _rangeOverElements(range) && isComplexArray2(prefix)
+    _elementwiseNeeded()[] = true
+    return equations
+  end
   range_iter = RangeIterator_fromExp(range)
   while hasNext(range_iter)
     (range_iter, val) = next(range_iter)
@@ -1748,6 +1793,13 @@ function unrollForLoop(forLoop::Equation, prefix::ComponentRef, equations::Vecto
     equations = append!(equations, unrolled_body)
   end
   return equations
+end
+
+"Whether a bound of the range `range` is an array: one bound per element of an array of components."
+function _rangeOverElements(@nospecialize(range::Expression))::Bool
+  range isa RANGE_EXPRESSION || return false
+  (range.start isa ARRAY_EXPRESSION || range.stop isa ARRAY_EXPRESSION) && return true
+  return isSome(range.step) && (Util.getOption(range.step) isa ARRAY_EXPRESSION)
 end
 
 function splitForLoop(

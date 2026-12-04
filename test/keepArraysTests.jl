@@ -136,3 +136,175 @@ end
   @test occursin("c.y = c.k", flat)
   @test !occursin("c.y = true", flat)
 end
+
+@testset "A record field read per element of an enclosing array: its own element's value" begin
+  #= a record field read inside an array of components gets its own element's value =#
+  local program = OMFrontend.OpenModelicaParser.parseString("""
+    package FieldOverEnclosing
+      record Mat
+        parameter Real c = 1;
+        parameter Boolean steady = c < 1e-10;
+      end Mat;
+      record Layers
+        parameter Integer n = 3;
+        parameter Mat material[n];
+      end Layers;
+      model Layer
+        parameter Mat material;
+        Real u(start = 1, fixed = true);
+      equation
+        if material.steady then
+          u = 1;
+        else
+          der(u) = -u;
+        end if;
+      end Layer;
+      model Wall
+        parameter Layers layers;
+        Layer lay[layers.n](material = {layers.material[i] for i in 1:size(layers.material, 1)});
+      end Wall;
+      model M
+        parameter Layers dat[2] = {Layers(n = 3, material = {Mat(c = 0), Mat(c = 1), Mat(c = 2)}),
+                                   Layers(n = 3, material = {Mat(c = 1), Mat(c = 0), Mat(c = 2)})};
+        Wall w[2](layers = dat);
+      end M;
+    end FieldOverEnclosing;
+    """)
+  local scode = OMFrontend.translateToSCode(program)
+  local (kept, _) = OMFrontend.instantiateSCodeToFM("FieldOverEnclosing.M", scode; scalarize = false)
+  local (scal, _) = OMFrontend.instantiateSCodeToFM("FieldOverEnclosing.M", scode; scalarize = true)
+  #= steady: w[1].lay[1] and w[2].lay[2] =#
+  local expected::Vector{String} = sort([(i, j) in ((1, 1), (2, 2)) ? "1.0=w[$(i)].lay[$(j)].u" :
+                                         "-w[$(i)].lay[$(j)].u=der(w[$(i)].lay[$(j)].u)" for i in 1:2 for j in 1:3])
+  @test _flatEquationSet(scal) == expected
+  @test _flatEquationSet(OMFrontend.Frontend.scalarizeKeptArrays(kept)) == expected
+end
+
+@testset "A ragged array of components with connects inside: element by element, the connects kept" begin
+  #= component arrays whose elements have different sizes: connects in a loop over a range per element are kept =#
+  local program = OMFrontend.OpenModelicaParser.parseString("""
+    package RaggedConnects
+      connector HP
+        Real T;
+        flow Real Q_flow;
+      end HP;
+      model Cond
+        parameter Real G = 1;
+        HP port_a, port_b;
+      equation
+        port_a.Q_flow = G * (port_a.T - port_b.T);
+        port_a.Q_flow + port_b.Q_flow = 0;
+      end Cond;
+      model Src
+        parameter Real T0;
+        HP port;
+      equation
+        port.T = T0;
+      end Src;
+      model Multi
+        parameter Integer nLay;
+        HP port_a, port_b;
+        Cond lay[nLay];
+      equation
+        connect(port_a, lay[1].port_a);
+        for i in 1:nLay - 1 loop
+          connect(lay[i].port_b, lay[i + 1].port_a);
+        end for;
+        connect(lay[nLay].port_b, port_b);
+      end Multi;
+      model ConR
+        parameter Integer nLay;
+        HP opa_a, opa_b;
+        Multi opa(nLay = nLay);
+      equation
+        connect(opa.port_a, opa_a);
+        connect(opa.port_b, opa_b);
+      end ConR;
+      model M
+        ConR conExt[2](nLay = {1, 2});
+        Src hot[2](each T0 = 300), cold[2](each T0 = 290);
+      equation
+        connect(conExt.opa_a, hot.port);
+        connect(conExt.opa_b, cold.port);
+      end M;
+    end RaggedConnects;
+    """)
+  local scode = OMFrontend.translateToSCode(program)
+  local (kept, _) = OMFrontend.instantiateSCodeToFM("RaggedConnects.M", scode; scalarize = false)
+  local (scal, _) = OMFrontend.instantiateSCodeToFM("RaggedConnects.M", scode; scalarize = true)
+  local k = _flatEquationSet(OMFrontend.Frontend.scalarizeKeptArrays(kept))
+  @test k == _flatEquationSet(scal)
+  #= the chain of conExt[2]: its two conductors joined, not each one's flow defaulted to zero =#
+  @test "conExt[2].opa.lay[1].port_b.T=conExt[2].opa.lay[2].port_a.T" in k
+  @test !("conExt[2].opa.lay[1].port_b.Q_flow=0.0" in k)
+end
+
+@testset "A parameter whose binding evaluates in part: the reference kept" begin
+  #= a binding evaluated only in part keeps the reference, not an element of no component =#
+  local program = OMFrontend.OpenModelicaParser.parseString("""
+    package PartialBinding
+      record P
+        parameter Real V[3];
+      end P;
+      record D
+        parameter P pressure;
+        parameter Boolean have = true;
+      end D;
+      model E
+        parameter D per;
+        parameter Integer n annotation(Evaluate = true);
+        parameter Real w[size(per.pressure.V, 1)] = fill(1.0, 3);
+        final parameter Real vNom = per.pressure.V[n];
+        Real x;
+      equation
+        x = time * vNom;
+      end E;
+      model Mover
+        parameter D per;
+        E eff(per(final pressure = if per.have then per.pressure else P(V = zeros(3))), final n = 3);
+      end Mover;
+      model M
+        parameter D per[2](each pressure(V = {1, 2, 3}));
+        Mover pum[2](final per = per);
+      end M;
+    end PartialBinding;
+    """)
+  local (fm, _) = OMFrontend.instantiateSCodeToFM("PartialBinding.M", OMFrontend.translateToSCode(program); scalarize = false)
+  local flat = OMFrontend.toString(fm)
+  @test occursin("pum[\$i1].eff.x = time * pum[\$i1].eff.vNom", flat)
+  @test !occursin("pum.eff.per.pressure.V[", flat)
+end
+
+@testset "An if-expression over a component array evaluated in its class: each element's branch" begin
+  #= an if-expression over component arrays gives each element its own branch =#
+  local program = OMFrontend.OpenModelicaParser.parseString("""
+    package IfOverComponents
+      record Data
+        parameter Real V[:] = {0, 0} annotation(Evaluate = true);
+        final parameter Real vMax = V[end] - V[end - 1];
+      end Data;
+      model Eff
+        parameter Data per;
+        final parameter Real vNom = per.V[end];
+        final parameter Real vMax = if per.vMax > 1e-10 then per.vMax else vNom;
+        Real y;
+      equation
+        if vMax > 2 then
+          y = 1;
+        else
+          y = 2;
+        end if;
+      end Eff;
+      model Pump
+        parameter Data per;
+        Eff eff(final per = per);
+      end Pump;
+      model M
+        Pump p[2](per(V = {{1, 2, 3}, {4, 5, 8}}));
+      end M;
+    end IfOverComponents;
+    """)
+  local (fm, _) = OMFrontend.instantiateSCodeToFM("IfOverComponents.M", OMFrontend.translateToSCode(program); scalarize = false)
+  local vMax = only(v for v in fm.variables if OMFrontend.Frontend.toString(v.name) == "p.eff.vMax")
+  @test OMFrontend.Frontend.toString(vMax.binding) == "{1.0, 3.0}"
+end

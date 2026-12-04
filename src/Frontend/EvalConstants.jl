@@ -160,6 +160,9 @@ function prefixedDimCount(cref::ComponentRef)::Int
   return n
 end
 
+"A reference to a component, not to an iterator: a value that still has one was not evaluated in full."
+readsComponent(@nospecialize(exp::Expression))::Bool = exp isa CREF_EXPRESSION && !isIterator(exp.cref)
+
 function evaluateExpTraverser(
   exp::Expression,
   constVariability::VariabilityType,
@@ -191,8 +194,10 @@ function evaluateExpTraverser(
              `phHeaCoo[2](each final u_internal = have_heaWat)`, its `ph.k = u_internal`) evaluates to the one
              value, where the reference is the field over the components (`phHeaCoo.ph.y = phHeaCoo.ph.k` became
              `phHeaCoo.ph.y = true`, an array equal to a scalar). =#
+          #= a binding evaluated only in part still reads a component: keep the reference =#
           if !Flags.isSet(Flags.FRONTEND_SCALARIZE) && nodeVariability(cref) > Variability.CONSTANT &&
-             (dimensionCount(value) > dimensionCount(ty) || dimensionCount(value) < prefixedDimCount(cref))
+             (dimensionCount(value) > dimensionCount(ty) || dimensionCount(value) < prefixedDimCount(cref) ||
+              contains(value, readsComponent))
             value = outExp
           end
           outExp = value
