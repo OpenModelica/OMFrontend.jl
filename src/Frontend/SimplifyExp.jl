@@ -216,6 +216,13 @@ end
         callExp
       end
 
+      #= An external call: its arguments simplified (an iterator's value read), the call kept. =#
+      TYPED_CALL(arguments = args) => begin
+        local simplified = mapPreservingEq(args, simplify)
+        referenceEq(simplified, args) ? callExp :
+          CALL_EXPRESSION(TYPED_CALL(call.fn, call.ty, call.var, simplified, call.attributes))
+      end
+
       TYPED_ARRAY_CONSTRUCTOR(__) => simplifyArrayConstructor(call)
 
       TYPED_REDUCTION(__) => simplifyReduction(call)
