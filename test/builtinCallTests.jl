@@ -122,8 +122,7 @@ end
     @test occursin("\"Misc\"", flat)
   end
   @testset "sum of a slice by an iterator" begin
-    #= A slice of a size not known is not taken for an index, and a slice of equal elements stays an array
-       (Buildings' DHC FlowDistribution: `sum(u[i:3])` was `u[i:3]`, `sum(mCon[i:n])` the sum of one). =#
+    #= a slice of unknown size is not taken for an index; a slice of equal elements stays an array =#
     local flat::String = _biFlat("SumSlice")
     for eq in ("'mDis[1]' = 4.5;", "'mDis[2]' = 3.0;", "'d[2]' = 'u[2]' + 'u[3]';", "'d[3]' = 'u[3]';")
       @test occursin(eq, flat)

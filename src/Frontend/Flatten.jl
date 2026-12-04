@@ -783,12 +783,8 @@ function chooseRecordBranches(@nospecialize(exp::Expression))::Expression
   elseif exp isa IF_EXPRESSION
     local cond = tryEvalExp(exp.condition)
     cond isa BOOLEAN_EXPRESSION && return chooseRecordBranches(splitRecordCref(cond.value ? exp.trueBranch : exp.falseBranch))
-    #= Buildings' FlowControlled_m_flow: `eff(per(pressure = if per.havePressureCurve then per.pressure else
-       flowParameters(V_flow = ..., dp = ...)))`, its condition of m_flow_nominal from the heat pump's external tables
-       (omc evaluates those). As an initial equation the fields had no binding; the pump's curve parameters were 0 at
-       the build ("x must be strictly increasing" in splineDerivatives). =#
-    #= Only a parameter condition: one that reads a parameter the initialization computes (fixed = false) stays
-       omc's initial equation, its value unknown before the initialization; a time-varying one stays one equation. =#
+    #= a parameter condition that does not evaluate: a record of if-expressions, field by field (not for a
+       condition reading a fixed = false parameter, or a time-varying one) =#
     (variability(exp.condition) <= Variability.NON_STRUCTURAL_PARAMETER &&
      !contains(exp.condition, _unfixedParameterCref)) || return exp
     local t::Expression = _recordOfBranch(exp.trueBranch)
@@ -1086,9 +1082,7 @@ function _flattenRaggedArray(cls::Class, dimensions::List{<:Dimension}, prefix::
       scalarizeVariable(v, vars)
     end
     @match SECTIONS(__) = sects
-    #= The connects as they are, for the connection handling after the flatten: scalarizeEquations, which runs after
-       it otherwise, drops them (the connects inside Buildings' conExt[4] with opa.lay[nLay]: the flows defaulted to
-       zero, 21 unknowns without an equation in Case600FF). Flattened element by element they are unrolled. =#
+    #= keep the connects for the connection handling; scalarizeEquations drops them =#
     for eq in sects.equations
       isvariant(eq, EQUATION_CONNECT) && (sections = prependEquation(eq, sections))
     end
@@ -1784,9 +1778,7 @@ function unrollForLoop(forLoop::Equation, prefix::ComponentRef, equations::Vecto
      in the for loop body. =#
   range = flattenExp(range, prefix)
   range = evalExp(range, EVALTARGET_RANGE(Equation_info(forLoop)))
-  #= Inside an array of components flattened once, a range that differs per element (MultiLayer's
-     `for i in 1:nLay - 1 loop connect(...)` in Buildings' conExt[4] with opa.lay[nLay]: "got invalid range
-     1:{0, 1, 2}"): the enclosing array element by element (`_elementwiseNeeded`). =#
+  #= a range that differs per element of an array of components: flatten that array element by element =#
   if _rangeOverElements(range) && isComplexArray2(prefix)
     _elementwiseNeeded()[] = true
     return equations

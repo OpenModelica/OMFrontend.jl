@@ -128,7 +128,7 @@ package RecordBindings "Record bindings and package constants of records (MSL Ba
       der(x) = y - 3 * x - 3;
     end M;
   end PartialRecord;
-  package IfBranches "A record parameter bound to an if-expression of records whose condition does not evaluate (Buildings' Movers.Data.Generic: pressure = if havePressureCurve then per.pressure else ...)"
+  package IfBranches "a record parameter bound to an if-expression of records whose condition does not evaluate"
     record Curve
       Real V[2];
     end Curve;

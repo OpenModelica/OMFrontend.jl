@@ -783,8 +783,7 @@ end
   local ty::ModelicaType
   @match RANGE_EXPRESSION(ty = ty) = exp
   expanded = hasKnownSize(ty)
-  #= Literal bounds under a type that still reads the iterator they replaced (`2:3` from `i:3` unrolled, typed
-     `Integer[max(3 - i + 1, 0)]`): its size from the bounds. =#
+  #= literal bounds whose type still reads a replaced iterator: retype from the bounds =#
   if !expanded && isLiteral(exp.start) && isLiteral(exp.stop) && (isNone(exp.step) || isLiteral(Util.getOption(exp.step)))
     exp = retype(exp)
     ty = typeOf(exp)
@@ -952,8 +951,7 @@ Expands a component reference
              (e.g. "pipe2.n - 1") while the inner cref type has the resolved
              DIMENSION_INTEGER. Try expansion using the cref's own type. =#
           local subs = expandCref2(crefExp.cref)
-          #= A slice of a size not known (`u[i:3]` in a comprehension over i) is not expanded: expandCref4 would
-             take it for an index, a scalar (`sum(u[i:3])` became `u[i:3]`, Buildings' DHC FlowDistribution). =#
+          #= a slice of unknown size is not expanded (it would be taken for an index) =#
           any(l -> any(s -> s isa SUBSCRIPT_SLICE, l), subs) && return (crefExp, false)
           return(expandCref3(subs,
                              crefExp.cref,

@@ -549,8 +549,7 @@ function evalComponentBinding2(
   if isUnbound(binding)
     #= Constructed for the node, for example a record with bindings on its fields but none on
        the record instance; else the component's start value (already evaluated). =#
-    #= In the element context of the cref, as a binding's evaluation below: the parent's value read for an element
-       (`w[$i2].lay[$i1].material` of `lay(material = {layers.material[i] for i in 1:nLay})` reads w[$i2]'s layers). =#
+    #= in the element context of the cref, so the parent's value is read for this element =#
     local in_element0::Bool = _hasEnclosingSubscripts(cref)
     in_element0 && push!(_elementContext(), cref)
     binding = makeComponentBinding(comp, node, toCref(defaultExp), target)
@@ -1046,12 +1045,8 @@ function recordFieldFromParent(cref::ComponentRef, @nospecialize(target::EvalTar
 end
 
 """
-The subscripts `subs` of the record component `parent` (the last part of `parentCref`) applied to the value `exp` its
-parents gave it, past the leading dimensions of enclosing component arrays the value keeps: those of the parts above
-`parent` named without subscripts (`w.layers.material[k]` in `Wall w[2](layers = dat)`: w's, the value of
-`w.layers.material` over w first), at most as many as the value has more than `parent`. Applied to them,
-`material[k]` picked w's k-th element (Buildings' MultiLayer in an array of constructions, `material =
-{layers.material[i] for i in 1:nLay}`: lay[i]'s `material.steadyState` was w[i]'s, out of range for i > size(w)).
+Applies the subscripts `subs` of the record component `parent` to the value `exp`, skipping the leading dimensions of
+enclosing component arrays that the value still has.
 """
 function _subscriptPastEnclosing(subs::List{Subscript}, @nospecialize(exp::Expression), parent::InstNode,
                                  parentCref::ComponentRef)::Expression
@@ -1071,13 +1066,8 @@ function _subscriptPastEnclosing(subs::List{Subscript}, @nospecialize(exp::Expre
 end
 
 """
-The part of the record field `cref` above its nearest parent with a binding (`recordFieldFromParent` takes the field
-from it): the index subscripts of the parts below it are applied to the value already, those above it are not.
-`nothing` (all parts, as before) when no parent has a binding, a part below it has a slice (`conPar[:]`: its
-dimension stays in the value, applied again it keeps it), or a part down from it is an array named without
-subscripts: its dimension stays in the value, its element is the context's (Buildings' MixedAir,
-`air.datConPar.layers.nLay` read for `air.datConPar[2]`, `air(datConPar = datConPar)`: cut at `air`, each element
-read the first construction's layers).
+The part of the record field `cref` above its nearest parent with a binding, whose subscripts are not yet applied to
+the value. `nothing` when no parent has a binding, or a part below it is a slice or an array without subscripts.
 """
 function _aboveBoundParent(cref::ComponentRef)::Union{Nothing, ComponentRef}
   local cr::ComponentRef = rest(cref)
@@ -1699,11 +1689,7 @@ end
 function evalIfExp(e::IF_EXPRESSION, @nospecialize(target::EvalTarget))::Expression
   local cond::Expression = evalExp_impl(e.condition, target)
   cond isa EVAL_FAILURE && return cond
-  #= A condition over component arrays (a binding evaluated in its class, arrays kept): the map takes each element's
-     condition, and each branch must give that element's value too. Unevaluated, a branch was evaluated whole for
-     every element (Buildings' FlowMachineInterface in bui[3]: V_flow_max = if per.V_flow_max > eps then
-     per.V_flow_max else V_flow_nominal became {{a, b, c}, {a, b, c}, {a, b, c}}). The branches are evaluated
-     first, errors ignored: one not evaluated is kept as it was. =#
+  #= A condition over component arrays: evaluate the branches first, so the map gives each element its own value. =#
   local (t::Expression, f::Expression) = (e.trueBranch, e.falseBranch)
   if cond isa BINDING_EXP && propagatedDimCount(cond) > 0
     t = _evalBranchForMap(t)

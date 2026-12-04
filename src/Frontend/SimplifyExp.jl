@@ -841,8 +841,7 @@ end
   subs = simplifyList(subs, arrayDims(typeOf(e)))
   cond = ! listEmpty(subs) && isArray(subscriptedExp) && ! isEmptyArray(subscriptedExp) &&
     ArrayUtil.allEqual(arrayElements(subscriptedExp), isEqual)
-  #= Only for a scalar result (omc: Type.isScalar(ty)): a slice of equal elements is an array, not the element
-     (`{1.5, 1.5, 1.5}[i:3]` became 1.5, `sum(mCon[i:n])` the sum of one; Buildings' DHC FlowDistribution). =#
+  #= only for a scalar result, as omc: a slice of equal elements stays an array =#
   if !split && !(ListUtil.all(subs, isLiteral)) && isScalar(ty)
     while cond
       @match h <| subs = subs

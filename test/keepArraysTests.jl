@@ -138,9 +138,7 @@ end
 end
 
 @testset "A record field read per element of an enclosing array: its own element's value" begin
-  #= `lay(material = {layers.material[i] for i in ...})` in `Wall w[2](layers = dat)`: `w.layers.material[i]`'s value
-     is over w first; i applied to w's dimension gave w[i]'s layers ({{...}}[3], out of range) and w[$i2]'s own one
-     was lost (Buildings' MultiLayer in an array of constructions, `if material.steadyState`) =#
+  #= a record field read inside an array of components gets its own element's value =#
   local program = OMFrontend.OpenModelicaParser.parseString("""
     package FieldOverEnclosing
       record Mat
@@ -183,9 +181,7 @@ end
 end
 
 @testset "A ragged array of components with connects inside: element by element, the connects kept" begin
-  #= `ConR conExt[2](nLay = {1, 2})`, each with a chain of nLay conductors: the loop of connects `for i in 1:nLay - 1`
-     over a range per element ("got invalid range 1:{0, 1}" where the class was flattened once), and the connects of
-     the element-wise flatten dropped by scalarizeEquations (flows defaulted to zero; Buildings' Case600FF conExt) =#
+  #= component arrays whose elements have different sizes: connects in a loop over a range per element are kept =#
   local program = OMFrontend.OpenModelicaParser.parseString("""
     package RaggedConnects
       connector HP
@@ -244,10 +240,7 @@ end
 end
 
 @testset "A parameter whose binding evaluates in part: the reference kept" begin
-  #= In `pum[2](final per = per)`, `vNom = per.pressure.V[n]` read in the loop over pum: the field's value comes from
-     the record modifier `pressure = if per.have then ...`, whose condition per element is not evaluated there. The
-     value was `pum.eff.per.pressure.V[pum.eff.n]`, an element of no pump (NFEvalConstants; Buildings'
-     FlowMachineInterface V_flow_nominal, PumpParallel) =#
+  #= a binding evaluated only in part keeps the reference, not an element of no component =#
   local program = OMFrontend.OpenModelicaParser.parseString("""
     package PartialBinding
       record P
@@ -283,9 +276,7 @@ end
 end
 
 @testset "An if-expression over a component array evaluated in its class: each element's branch" begin
-  #= `vMax = if per.vMax > 1e-10 then per.vMax else vNom` in `p[2]`, read by an if-equation's condition: the condition
-     is evaluated over the components, each element took the branch whole, {{1.0, 3.0}, {1.0, 3.0}} (Buildings'
-     FlowMachineInterface V_flow_max in SeriesConstantFlow's bui[3]) =#
+  #= an if-expression over component arrays gives each element its own branch =#
   local program = OMFrontend.OpenModelicaParser.parseString("""
     package IfOverComponents
       record Data
