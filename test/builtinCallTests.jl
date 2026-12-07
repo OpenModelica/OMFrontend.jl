@@ -72,6 +72,14 @@ package Builtins
       d[i] = sum(u[i:3]);
     end for;
   end SumSlice;
+  function ext input Real u; output Real y; external "C" y = ext_c(u); end ext;
+  model ExternalPerElement
+    parameter Real a[2] = {1, 2};
+    parameter Real t[2] = {ext(i) for i in 1:2};
+    parameter Real v[2](each fixed = false);
+  initial equation
+    v = ext(a);
+  end ExternalPerElement;
 end Builtins;
 """
 
@@ -125,6 +133,14 @@ end
     #= a slice of unknown size is not taken for an index; a slice of equal elements stays an array =#
     local flat::String = _biFlat("SumSlice")
     for eq in ("'mDis[1]' = 4.5;", "'mDis[2]' = 3.0;", "'d[2]' = 'u[2]' + 'u[3]';", "'d[3]' = 'u[3]';")
+      @test occursin(eq, flat)
+    end
+  end
+  @testset "an external call per element" begin
+    #= Each element's call has its own iterator value or element. =#
+    local flat::String = _biFlat("ExternalPerElement")
+    for eq in ("'t[1]' = 'Builtins.ext'(1.0)", "'t[2]' = 'Builtins.ext'(2.0)",
+               "'v[1]' = 'Builtins.ext'('a[1]')", "'v[2]' = 'Builtins.ext'('a[2]')")
       @test occursin(eq, flat)
     end
   end
