@@ -1950,10 +1950,11 @@ const ALG_UNROLL_MAX_ITERATIONS = 16
   Returns `nothing` if any condition fails; the caller then keeps the
   for-loop intact (only flattening its inner expressions).
 
-  The body is deep-copied before each iterator substitution because
-  `mapExp` on `ALG_WHEN` / `ALG_IF` / `ALG_FOR` mutates their branch / body
-  fields in place; without the copy the second and subsequent iterations
-  would see the first iteration's substituted body.
+  The body is not copied per pass: a `Statement` is immutable and `mapExp`
+  returns new statements and new vectors (as `unrollForLoop` relies on for
+  equations). A `deepcopy` of the body followed its references into the
+  instance tree and copied the whole program once per pass (54 GB and 85 s
+  for a loop of two passes beside 1000 other models).
 """
 function tryUnrollAlgorithmForLoop(
   forStmt::Statement,
@@ -1983,8 +1984,7 @@ function tryUnrollAlgorithmForLoop(
   local val::Expression
   while hasNext(rangeIter)
     (rangeIter, val) = next(rangeIter)
-    local snapshot::Vector{Statement} = deepcopy(body)
-    local substituted::Vector{Statement} = replaceIteratorList(snapshot, iter, val)
+    local substituted::Vector{Statement} = replaceIteratorList(body, iter, val)
     for s in substituted
       push!(out, mapExp(s, (x) -> flattenExp(x, prefix)))
     end
