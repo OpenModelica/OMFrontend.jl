@@ -1741,11 +1741,29 @@ function instFunctionNode2(node::InstNode)::InstNode
      C_FUNCTION(__) => ()
      _ => begin
        (node, _) =
-         instFunction2(scopePath(node), node, InstNode_info(node))#info(node))
+         instFunction2(functionScopePath(node), node, InstNode_info(node))#info(node))
        ()
      end
    end
   return node
+end
+
+"""
+    functionScopePath(node) -> Absyn.Path
+
+The path of a function: a redeclared one's in the instance it is redeclared in (`pump1.f`, `pump2.f`), not where the
+redeclaration is written, which two components' share (omc: the path of its reference). A record's constructor has the
+path of its type (`scopePath`).
+"""
+function functionScopePath(node::InstNode)::Absyn.Path
+  if isvariant(node, CLASS_NODE) && SCodeUtil.isFunction(definition(node))
+    local ty::InstNodeType = node.nodeType
+    while isvariant(ty, DERIVED_CLASS)
+      ty = ty.ty
+    end
+    isvariant(ty, REDECLARED_CLASS) && return scopePath2(ty.parent, false, Absyn.IDENT(node.name))
+  end
+  return scopePath(node)
 end
 
 function instFunctionRef(
@@ -1787,7 +1805,7 @@ function instFunctionRef2(
         if !isComponent(parent)
           parent = EMPTY_NODE()
         end
-        instFunction2(scopePath(fn_node), fn_node, info, parent)
+        instFunction2(functionScopePath(fn_node), fn_node, info, parent)
       end
     end
   end

@@ -1371,16 +1371,16 @@ function elementConstrainingMod(def::SCode.Element, parent::InstNode, outerMod::
 end
 
 #= A class's element modifier with its own constraining clause's below it, unless the class was
-   redeclared (it got the original's in redeclareClass); omc: instElementModifier. Buildings
+   redeclared (then the original's, which redeclareClass keeps in its node type); omc: instElementModifier. Buildings
    Obsolete DHC: `replaceable model BorefieldType = OneUTube constrainedby
    PartialBorefield(borFieDat = datBorFie, ...)`, not redeclared, left borFieDat unbound. =#
 function withConstrainingMod(mod::Modifier, node::InstNode, scope::InstNode)::Modifier
-  _isRedeclaredClassType(nodeType(node)) && return mod
-  return merge(mod, instConstrainingMod(definition(node), scope))
+  local ty::InstNodeType = nodeType(node)
+  while isvariant(ty, DERIVED_CLASS)
+    ty = ty.ty
+  end
+  return merge(mod, isvariant(ty, REDECLARED_CLASS) ? ty.constrainingMod : instConstrainingMod(definition(node), scope))
 end
-
-_isRedeclaredClassType(ty::InstNodeType)::Bool =
-  isvariant(ty, REDECLARED_CLASS) || (isvariant(ty, DERIVED_CLASS) && _isRedeclaredClassType(ty.ty))
 
 function redeclareClass(redeclareNode::InstNode, originalNode::InstNode, outerMod::Modifier,
                         constrainingMod::Modifier = MODIFIER_NOMOD()) ::InstNode
@@ -1391,6 +1391,7 @@ function redeclareClass(redeclareNode::InstNode, originalNode::InstNode, outerMo
   local new_cls::Class
   local prefs::PREFIXES
   local node_ty::InstNodeType
+  local belowMod::Modifier = MODIFIER_NOMOD()
   #= Check that the redeclare element is actually a class. =#
   if ! isClass(redeclareNode)
     Error.addMultiSourceMessage(Error.INVALID_REDECLARE_AS, list(typeName(originalNode), name(originalNode), typeName(redeclareNode)), list(InstNode_info(redeclareNode), InstNode_info(originalNode)))
@@ -1444,7 +1445,10 @@ function redeclareClass(redeclareNode::InstNode, originalNode::InstNode, outerMo
 
         (_, PARTIAL_CLASS(__))  => begin
           @assign rdcl_cls.prefixes = prefs
-          @assign rdcl_cls.modifier = merge(outerMod, merge(rdcl_cls.modifier, constrainingMod))
+          @assign rdcl_cls.modifier = merge(outerMod, rdcl_cls.modifier)
+          #= the redeclaring short class's own modifiers go before the original's (`redeclare function f = g(k = 2)`
+             of `replaceable function f = g(k = 0)`): merged at the instantiation (`withConstrainingMod`) =#
+          belowMod = constrainingMod
           rdcl_cls
         end
 
@@ -1456,7 +1460,7 @@ function redeclareClass(redeclareNode::InstNode, originalNode::InstNode, outerMo
     end
   end
   redeclaredNode = replaceClass(new_cls, redeclareNode)
-  node_ty = REDECLARED_CLASS(parent(originalNode), nodeType(originalNode))
+  node_ty = REDECLARED_CLASS(parent(originalNode), nodeType(originalNode), belowMod)
   redeclaredNode = setNodeType(node_ty, redeclaredNode)
   redeclaredNode
 end
