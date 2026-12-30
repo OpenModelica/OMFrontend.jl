@@ -65,7 +65,7 @@ const VariabilityType = Int8
    (parentScope/parent/inner/outer/locals::InstNode, nodeType::InstNodeType,
    component::Component) is concrete; leaf payloads (cls/definition/exp/caches)
    stay loosely typed to keep this site dependency-light. InstNodeType.parent is
-   Any to break the InstNodeType<->InstNode field cycle, constrainingMod a Modifier (defined below). =#
+   Any to break the InstNodeType<->InstNode field cycle. =#
 @enum InstNodeTypeTag::UInt8 INTY_NORMAL_CLASS INTY_BASE_CLASS INTY_DERIVED_CLASS INTY_BUILTIN_CLASS INTY_TOP_SCOPE INTY_ROOT_CLASS INTY_NORMAL_COMP INTY_REDECLARED_COMP INTY_REDECLARED_CLASS
 struct InstNodeType
   tag::InstNodeTypeTag
@@ -73,7 +73,6 @@ struct InstNodeType
   definition::Union{SCode.Element,Nothing}
   ty::Union{InstNodeType,Nothing}
   originalType::Union{InstNodeType,Nothing}
-  constrainingMod::Any
 end
 
 """
@@ -112,23 +111,21 @@ end
    valueConstructor and box-on-share helpers for the tagged node structs above.
    Placed here so registrations exist before any file's @match expands. =#
 # Nullary variants: interned singletons.
-const _INTY_NORMAL_CLASS = InstNodeType(INTY_NORMAL_CLASS, nothing, nothing, nothing, nothing, nothing)
-const _INTY_BUILTIN_CLASS = InstNodeType(INTY_BUILTIN_CLASS, nothing, nothing, nothing, nothing, nothing)
-const _INTY_TOP_SCOPE = InstNodeType(INTY_TOP_SCOPE, nothing, nothing, nothing, nothing, nothing)
-const _INTY_NORMAL_COMP = InstNodeType(INTY_NORMAL_COMP, nothing, nothing, nothing, nothing, nothing)
+const _INTY_NORMAL_CLASS = InstNodeType(INTY_NORMAL_CLASS, nothing, nothing, nothing, nothing)
+const _INTY_BUILTIN_CLASS = InstNodeType(INTY_BUILTIN_CLASS, nothing, nothing, nothing, nothing)
+const _INTY_TOP_SCOPE = InstNodeType(INTY_TOP_SCOPE, nothing, nothing, nothing, nothing)
+const _INTY_NORMAL_COMP = InstNodeType(INTY_NORMAL_COMP, nothing, nothing, nothing, nothing)
 NORMAL_CLASS()  = _INTY_NORMAL_CLASS
 BUILTIN_CLASS() = _INTY_BUILTIN_CLASS
 TOP_SCOPE()     = _INTY_TOP_SCOPE
 NORMAL_COMP()   = _INTY_NORMAL_COMP
 
 # Data-carrying constructors (positional, matching the old record fields).
-BASE_CLASS(parent, definition) = InstNodeType(INTY_BASE_CLASS, parent, definition, nothing, nothing, nothing)
-DERIVED_CLASS(ty) = InstNodeType(INTY_DERIVED_CLASS, nothing, nothing, ty, nothing, nothing)
-ROOT_CLASS(parent) = InstNodeType(INTY_ROOT_CLASS, parent, nothing, nothing, nothing, nothing)
-REDECLARED_COMP(parent) = InstNodeType(INTY_REDECLARED_COMP, parent, nothing, nothing, nothing, nothing)
-"""A redeclared class: the original's parent and node type, and the modifiers of the original's constraining clause, which
-go below the redeclaring class's own (`withConstrainingMod`; omc: a class's ccMod)."""
-REDECLARED_CLASS(parent, originalType, constrainingMod) = InstNodeType(INTY_REDECLARED_CLASS, parent, nothing, nothing, originalType, constrainingMod)
+BASE_CLASS(parent, definition) = InstNodeType(INTY_BASE_CLASS, parent, definition, nothing, nothing)
+DERIVED_CLASS(ty) = InstNodeType(INTY_DERIVED_CLASS, nothing, nothing, ty, nothing)
+ROOT_CLASS(parent) = InstNodeType(INTY_ROOT_CLASS, parent, nothing, nothing, nothing)
+REDECLARED_COMP(parent) = InstNodeType(INTY_REDECLARED_COMP, parent, nothing, nothing, nothing)
+REDECLARED_CLASS(parent, originalType) = InstNodeType(INTY_REDECLARED_CLASS, parent, nothing, nothing, originalType)
 
 # @match / isvariant support.
 MetaModelica.compacted_tag_info(::typeof(NORMAL_CLASS))     = (InstNodeType, :tag, INTY_NORMAL_CLASS, ())
@@ -139,7 +136,7 @@ MetaModelica.compacted_tag_info(::typeof(BASE_CLASS))       = (InstNodeType, :ta
 MetaModelica.compacted_tag_info(::typeof(DERIVED_CLASS))    = (InstNodeType, :tag, INTY_DERIVED_CLASS, (:ty,))
 MetaModelica.compacted_tag_info(::typeof(ROOT_CLASS))       = (InstNodeType, :tag, INTY_ROOT_CLASS, (:parent,))
 MetaModelica.compacted_tag_info(::typeof(REDECLARED_COMP))  = (InstNodeType, :tag, INTY_REDECLARED_COMP, (:parent,))
-MetaModelica.compacted_tag_info(::typeof(REDECLARED_CLASS)) = (InstNodeType, :tag, INTY_REDECLARED_CLASS, (:parent, :originalType, :constrainingMod))
+MetaModelica.compacted_tag_info(::typeof(REDECLARED_CLASS)) = (InstNodeType, :tag, INTY_REDECLARED_CLASS, (:parent, :originalType))
 
 # One concrete struct -> discriminate by tag (see Type.jl valueConstructor note).
 MetaModelica.valueConstructor(v::InstNodeType) = Int(v.tag)

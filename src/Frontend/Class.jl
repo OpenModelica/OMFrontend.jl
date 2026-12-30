@@ -68,6 +68,10 @@ struct INSTANCED_CLASS <: Class
   restriction::Restriction
 end
 
+"""
+A short class before its instantiation. `ccMod` (also of the other classes before theirs): the modifiers of the
+constraining clause of the element the class was redeclared for (`redeclareClass`), below the class's own (omc: ccMod).
+"""
 struct EXPANDED_DERIVED <: Class
   baseClass::InstNode
   modifier::Modifier
@@ -75,6 +79,7 @@ struct EXPANDED_DERIVED <: Class
   prefixes::PREFIXES
   attributes::Attributes
   restriction::Restriction
+  ccMod::Modifier
 end
 
 struct EXPANDED_CLASS <: Class
@@ -82,6 +87,7 @@ struct EXPANDED_CLASS <: Class
   modifier::Modifier
   prefixes::PREFIXES
   restriction::Restriction
+  ccMod::Modifier
 end
 
 struct PARTIAL_BUILTIN <: Class
@@ -96,6 +102,7 @@ struct PARTIAL_CLASS <: Class
   elements::ClassTree
   modifier::Modifier
   prefixes::PREFIXES
+  ccMod::Modifier
 end
 
 struct NOT_INSTANTIATED <: Class
@@ -493,15 +500,15 @@ function mergeModifier(modifier::Modifier, @nospecialize(cls::Class))
   local resClass = @match cls begin
     PARTIAL_CLASS(__) => begin
       mod = merge(modifier, cls.modifier)
-      PARTIAL_CLASS(cls.elements, mod, cls.prefixes)
+      PARTIAL_CLASS(cls.elements, mod, cls.prefixes, cls.ccMod)
     end
     EXPANDED_CLASS(__) => begin
       mod = merge(modifier, cls.modifier)
-      EXPANDED_CLASS(cls.elements, mod, cls.prefixes, cls.restriction)
+      EXPANDED_CLASS(cls.elements, mod, cls.prefixes, cls.restriction, cls.ccMod)
     end
     EXPANDED_DERIVED(__) => begin
       mod = merge(modifier, cls.modifier)
-      EXPANDED_DERIVED(cls.baseClass, mod, cls.dims, cls.prefixes, cls.attributes, cls.restriction)
+      EXPANDED_DERIVED(cls.baseClass, mod, cls.dims, cls.prefixes, cls.attributes, cls.restriction, cls.ccMod)
     end
     PARTIAL_BUILTIN(__) => begin
       mod = merge(modifier, cls.modifier)
@@ -563,7 +570,7 @@ end
 
 function classTreeApply(cls::EXPANDED_CLASS, func::FuncType)
   local elements = func(cls.elements)
-  local tmpCls = EXPANDED_CLASS(elements, cls.modifier, cls.prefixes, cls.restriction)
+  local tmpCls = EXPANDED_CLASS(elements, cls.modifier, cls.prefixes, cls.restriction, cls.ccMod)
   return tmpCls
 end
 
@@ -575,7 +582,7 @@ end
 
 function classTreeApply(cls::PARTIAL_CLASS, func::FuncType)
   local elements = func(cls.elements)
-  local tmpCls = PARTIAL_CLASS(elements, cls.modifier, cls.prefixes)
+  local tmpCls = PARTIAL_CLASS(elements, cls.modifier, cls.prefixes, cls.ccMod)
   return tmpCls
 end
 
@@ -594,7 +601,7 @@ function setClassTree(tree::ClassTree, cls::INSTANCED_CLASS)
 end
 
 function setClassTree(tree::ClassTree, cls::EXPANDED_CLASS)
-  local tmpCls = EXPANDED_CLASS(tree, cls.modifier, cls.prefixes, cls.restriction)
+  local tmpCls = EXPANDED_CLASS(tree, cls.modifier, cls.prefixes, cls.restriction, cls.ccMod)
   return tmpCls
 end
 
@@ -604,7 +611,7 @@ function setClassTree(tree::ClassTree, cls::PARTIAL_BUILTIN)
 end
 
 function setClassTree(tree::ClassTree, cls::PARTIAL_CLASS)
-  local tmpCls = PARTIAL_CLASS(tree, cls.modifier, cls.prefixes)
+  local tmpCls = PARTIAL_CLASS(tree, cls.modifier, cls.prefixes, cls.ccMod)
   return tmpCls
 end
 
@@ -699,6 +706,7 @@ function initExpandedClass(cls::Class)::Class
           cls.modifier,
           cls.prefixes,
           RESTRICTION_UNKNOWN(),
+          cls.ccMod,
         )
       end
     end
@@ -745,7 +753,7 @@ function fromSCode(
   local cls::Class
   local tree::ClassTree
   tree = fromSCode(elements, isClassExtends, scope)
-  cls = PARTIAL_CLASS(tree, MODIFIER_NOMOD(), prefixes)
+  cls = PARTIAL_CLASS(tree, MODIFIER_NOMOD(), prefixes, MODIFIER_NOMOD())
   return cls
 end
 
