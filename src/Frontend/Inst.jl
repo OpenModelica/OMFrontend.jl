@@ -352,7 +352,7 @@ function partialInstClass(node::InstNode) ::InstNode
       c = partialInstClass2(definition(node), node)
       node = updateClass(c, node)
       if c isa PARTIAL_CLASS && isvariant(c.elements, CLASS_TREE_PARTIAL_TREE) && !isempty(c.elements.imports)
-        c = PARTIAL_CLASS(initImports(c.elements, node), c.modifier, c.prefixes)
+        c = PARTIAL_CLASS(initImports(c.elements, node), c.modifier, c.prefixes, c.ccMod)
         node = updateClass(c, node)
       end
       ()
@@ -385,7 +385,7 @@ function partialInstClass2(definition::SCode.Element, scope::InstNode) ::Class
          ty = makeEnumerationType(cdef.enumLst, scope)
         fromEnumeration(cdef.enumLst, ty, prefs, scope)
       end
-      _ => PARTIAL_CLASS(CLASS_TREE_EMPTY_TREE(), MODIFIER_NOMOD(), prefs)
+      _ => PARTIAL_CLASS(CLASS_TREE_EMPTY_TREE(), MODIFIER_NOMOD(), prefs, MODIFIER_NOMOD())
     end
   end
   cls
@@ -486,7 +486,7 @@ function expandClassParts(def::SCode.Element, node::InstNode, ::SourceInfo) ::In
     end
      cls_tree = expand(cls_tree)
      res = fromSCode(SCodeUtil.getClassRestriction(def))
-     cls = EXPANDED_CLASS(cls_tree, mod, prefs, res)
+     cls = EXPANDED_CLASS(cls_tree, mod, prefs, res, cls.ccMod)
      node = updateClass(cls, node)
   end
   node
@@ -713,7 +713,7 @@ function expandClassDerived(element::SCode.Element, definition::SCode.ClassDef, 
    dims = list(DIMENSION_RAW_DIM(d) for d in AbsynUtil.typeSpecDimensions(ty))
    mod = getModifier(cls)
    res = fromSCode(SCodeUtil.getClassRestriction(element))
-   cls = EXPANDED_DERIVED(ext_node, mod, listArray(dims), prefs, attrs, res)
+   cls = EXPANDED_DERIVED(ext_node, mod, listArray(dims), prefs, attrs, res, cls.ccMod)
    node = updateClass(cls, node)
   node
 end
@@ -871,7 +871,9 @@ function instClassDef(cls::EXPANDED_DERIVED,
   node = setNodeType(DERIVED_CLASS(nodeType(node)), node)
   @match EXPANDED_DERIVED(baseClass = base_node) = getClass(node)
   #= Merge outer modifiers and attributes. =#
-  mod = withConstrainingMod(fromElement(definition(node), list(node), rootParent(node)), node, rootParent(node))
+  #= as the class's own modifiers, its constraining ones have the class as a parent =#
+  mod = withConstrainingMod(fromElement(definition(node), list(node), rootParent(node)), node, rootParent(node),
+                            addParent(node, cls.ccMod))
   outer_mod = merge(outerMod, addParent(node, cls.modifier))
   mod = merge(outer_mod, mod)
   attrs = updateClassConnectorType(cls.restriction, cls.attributes)
@@ -884,7 +886,8 @@ function instClassDef(cls::EXPANDED_DERIVED,
                          arrayCopy(cls.dims),
                          cls.prefixes,
                          attributes,
-                         cls.restriction)
+                         cls.restriction,
+                         cls.ccMod)
   #=  Update the parentArg's type with the new class instance. =#
   node = updateClass(cls, node)
   parentArg = updateComponentType(parentArg, node)
@@ -918,7 +921,7 @@ function instClassDef(cls::EXPANDED_CLASS,
   inst_cls = getClass(node)
   cls_tree = inst_cls.elements
   #=  Fetch modification on the class definition (for class extends). =#
-  mod = withConstrainingMod(fromElement(definition(node), nil, par), node, par)
+  mod = withConstrainingMod(fromElement(definition(node), nil, par), node, par, cls.ccMod)
   #=  Merge with any outer modifications. =#
   outer_mod = merge(outerMod, cls.modifier)
   mod = merge(outer_mod, mod)
@@ -1064,7 +1067,7 @@ function packageAlias(node::InstNode)::InstNode
   local ts::Absyn.TypeSpec = cdef.typeSpec
   (ts isa Absyn.TPATH && ts.arrayDim === nothing && cdef.modifications isa SCode.NOMOD) || return EMPTY_NODE()
   local cls::Class = getClass(node)
-  (cls isa PARTIAL_CLASS && isEmpty(cls.modifier)) || return EMPTY_NODE()
+  (cls isa PARTIAL_CLASS && isEmpty(cls.modifier) && isEmpty(cls.ccMod)) || return EMPTY_NODE()
   local base::InstNode = listHead(lookupBaseClassName(ts.path, parent(node), InstNode_info(node)))
   (isAliasablePackage(base) && base !== node) || return EMPTY_NODE()
   return instPackage(base)
@@ -1371,12 +1374,12 @@ function elementConstrainingMod(def::SCode.Element, parent::InstNode, outerMod::
 end
 
 #= A class's element modifier with its own constraining clause's below it, unless the class was
-   redeclared (it got the original's in redeclareClass); omc: instElementModifier. Buildings
+   redeclared, and then those of the element it was redeclared for (`ccMod`); omc: instElementModifier. Buildings
    Obsolete DHC: `replaceable model BorefieldType = OneUTube constrainedby
    PartialBorefield(borFieDat = datBorFie, ...)`, not redeclared, left borFieDat unbound. =#
-function withConstrainingMod(mod::Modifier, node::InstNode, scope::InstNode)::Modifier
-  _isRedeclaredClassType(nodeType(node)) && return mod
-  return merge(mod, instConstrainingMod(definition(node), scope))
+function withConstrainingMod(mod::Modifier, node::InstNode, scope::InstNode, ccMod::Modifier)::Modifier
+  _isRedeclaredClassType(nodeType(node)) && return merge(mod, ccMod)
+  return merge(merge(mod, instConstrainingMod(definition(node), scope)), ccMod)
 end
 
 _isRedeclaredClassType(ty::InstNodeType)::Bool =
@@ -1444,7 +1447,10 @@ function redeclareClass(redeclareNode::InstNode, originalNode::InstNode, outerMo
 
         (_, PARTIAL_CLASS(__))  => begin
           @assign rdcl_cls.prefixes = prefs
-          @assign rdcl_cls.modifier = merge(outerMod, merge(rdcl_cls.modifier, constrainingMod))
+          @assign rdcl_cls.modifier = merge(outerMod, rdcl_cls.modifier)
+          #= the redeclaring short class's own modifiers go before the original's (`redeclare function f = g(k = 2)`
+             of `replaceable function f = g(k = 0)`): merged at the instantiation (`withConstrainingMod`) =#
+          @assign rdcl_cls.ccMod = merge(rdcl_cls.ccMod, constrainingMod)
           rdcl_cls
         end
 
@@ -2508,7 +2514,7 @@ function instExpressions(node::InstNode,
       applyLocalComponentsWithInstComponentExpressions(cls_tree)
       #= Flatten the class tree so we don't need to deal with extends anymore. =#
       local elements = flatten(cls_tree)
-      cls = EXPANDED_CLASS(elements, cls.modifier, cls.prefixes, cls.restriction)
+      cls = EXPANDED_CLASS(elements, cls.modifier, cls.prefixes, cls.restriction, cls.ccMod)
       node = updateClass(cls, node)
       #= Instantiate local equation/algorithm sections. =#
       sections = instSections(node, scope, sections, isFunction(cls.restriction), connect_breaks)

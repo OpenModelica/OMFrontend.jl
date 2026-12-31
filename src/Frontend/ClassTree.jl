@@ -1035,7 +1035,8 @@ function instantiate(
       cls = EXPANDED_CLASS(newClassTree,
                            cls.modifier,
                            cls.prefixes,
-                           cls.restriction)
+                           cls.restriction,
+                           cls.ccMod)
     end
     EXPANDED_DERIVED(baseClass = node) => begin
       node = setNodeType(
@@ -1044,7 +1045,7 @@ function instantiate(
       )
       tmp = instantiate(node, instance, scope)
       (node, instance, classCount, compCount) = tmp
-      cls = EXPANDED_DERIVED(node, cls.modifier, cls.dims, cls.prefixes, cls.attributes, cls.restriction)
+      cls = EXPANDED_DERIVED(node, cls.modifier, cls.dims, cls.prefixes, cls.attributes, cls.restriction, cls.ccMod)
     end
     PARTIAL_BUILTIN(elements = tree && CLASS_TREE_FLAT_TREE(components = old_comps)) =>
       begin
